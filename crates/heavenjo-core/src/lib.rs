@@ -23,7 +23,10 @@ pub use thrust_mapper::{
     motor_cmd_to_px4_thrust, px4_thrust_to_motor_cmd, HoverCalibration, ThrustCurveMode,
     ThrustMapper, ThrustMapperConfig, DEFAULT_THR_MDL_FAC,
 };
-pub use vec_env::BatchQuadSim;
+pub use vec_env::{
+    cpu_parallel_threads, BatchQuadSim, EnvSlot, FLAG_ACCEL_SAT, FLAG_ARMED, FLAG_CRASHED,
+    FLAG_GYRO_SAT, FLAG_ON_GROUND, MAX_DELAY_STEPS,
+};
 
 #[cfg(test)]
 mod tests {
