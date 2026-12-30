@@ -907,7 +907,7 @@ impl PX4HilBridge {
     pub fn spawn_wsl2_px4_process(px4_dir_wsl: &str, tcp_port: u16, hover_throttle: f64) -> Result<(Child, String), String> {
         let hover_sq = (hover_throttle * hover_throttle).clamp(0.25, 0.80);
         let bash_cmd = format!(
-            "pkill -9 -f 'build/px4_sitl_default/bin/px4' >/dev/null 2>&1 || true; \
+            "pkill -9 -x px4 >/dev/null 2>&1 || true; \
              sleep 0.25; \
              cd {dir} && \
              if [ ! -x build/px4_sitl_default/bin/px4 ]; then echo 'PX4 binary not built yet'; exit 2; fi; \
@@ -938,7 +938,7 @@ impl PX4HilBridge {
             let _ = c.kill();
         }
         let _ = Command::new("wsl.exe")
-            .args(["--", "bash", "-lc", "pkill -9 -f 'build/px4_sitl_default/bin/px4' >/dev/null 2>&1 || true"])
+            .args(["--", "bash", "-lc", "pkill -9 -x px4 >/dev/null 2>&1 || true"])
             .spawn();
     }
 
