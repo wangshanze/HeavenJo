@@ -403,7 +403,10 @@ impl SoftPX4Controller {
                 self.allocator.allocate(tq, -m[0])
             }
             ControlMode::CtbrNorm => {
-                let thr = action[0].clamp(0.0, 1.0);
+                // Match PX4 mixer_module with THR_MDL_FAC=1.0:
+                // SET_ATTITUDE_TARGET.thrust is linear collective thrust t in [0,1] -> motor throttle u = sqrt(t).
+                // Thus t = 0.531 gives u = 0.729 (1.0g hover for x500) identically in both MAV SoftPX4 and WSL2 PX4 SITL!
+                let thr = action[0].clamp(0.0, 1.0).sqrt();
                 let lim = [
                     self.gains.mc_rollrate_max_deg.to_radians(),
                     self.gains.mc_pitchrate_max_deg.to_radians(),

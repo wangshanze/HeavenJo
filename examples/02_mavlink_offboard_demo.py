@@ -156,10 +156,10 @@ def main() -> None:
         drain_state(conn, state)
         time.sleep(0.025)
 
-    # 5. Brief CTBR (normalized thrust + gentle roll rate)
-    print("[pymavlink] Testing CTBR (thrust=0.73, roll_rate=+0.15 rad/s) ...", flush=True)
+    # 5. Brief CTBR (PX4 THR_MDL_FAC=1.0 linear thrust 0.53 -> sqrt(0.53)=0.728 hover + gentle roll rate)
+    print("[pymavlink] Testing CTBR (thrust=0.53, roll_rate=+0.15 rad/s) ...", flush=True)
     for _ in range(25):
-        send_ctbr(conn, t0, 0.73, 0.15, 0.0, 0.0)
+        send_ctbr(conn, t0, 0.53, 0.15, 0.0, 0.0)
         drain_state(conn, state)
         time.sleep(0.025)
 
