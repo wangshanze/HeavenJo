@@ -808,15 +808,28 @@ impl HeavenJoApp {
         let dt_phys = 0.004;
         match self.backend_mode {
             BackendMode::Wsl2Px4Sitl => {
-                // During PX4 boot (rx_count == 0), pump 1 monotonic HIL_SENSOR step per frame until lockstep engages
-                let max_iters = if self.hil_bridge.rx_count > 0 { 4 } else { 1 };
-                for _ in 0..max_iters {
+                if self.hil_bridge.rx_count == 0 {
+                    // During PX4 boot, pump 1 monotonic HIL_SENSOR step per frame until lockstep engages
                     let (u, armed, ok) = self.hil_bridge.exchange_step(&self.quad.state);
-                    if !ok {
-                        break;
+                    if ok {
+                        self.quad.state.armed = armed;
+                        self.quad.step(u, dt_phys);
                     }
-                    self.quad.state.armed = armed;
-                    self.quad.step(u, dt_phys);
+                } else {
+                    // True 1.0x real-time lockstep pacing regardless of 60Hz/120Hz monitor refresh rate
+                    self.phys_accum = (self.phys_accum + dt_wall * (self.speed_mult as f64)).min(0.04 * self.speed_mult as f64);
+                    let mut steps = 0usize;
+                    let max_steps = 12 * self.speed_mult.min(2);
+                    while self.phys_accum >= dt_phys && steps < max_steps {
+                        let (u, armed, ok) = self.hil_bridge.exchange_step(&self.quad.state);
+                        if !ok {
+                            break;
+                        }
+                        self.quad.state.armed = armed;
+                        self.quad.step(u, dt_phys);
+                        self.phys_accum -= dt_phys;
+                        steps += 1;
+                    }
                 }
             }
             BackendMode::MavlinkSoftPx4 | BackendMode::ManualSoftPx4 => {
@@ -1101,6 +1114,7 @@ impl HeavenJoApp {
                         egui::TextEdit::singleline(&mut self.wsl_path).font(FontId::monospace(13.0)),
                     );
 
+                    let demo_running = self.is_demo_running();
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         let probe_lbl = if probing {
@@ -1112,14 +1126,23 @@ impl HeavenJoApp {
                             self.trigger_wsl_probe();
                         }
                         if wsl_running {
-                            if flat_button(ui, lang.t("停止 WSL2 PX4", "Stop WSL2 PX4"), true).clicked() {
+                            if flat_button(ui, lang.t("停止 PX4", "Stop PX4"), true).clicked() {
                                 self.hil_bridge.stop_wsl_process();
                                 self.status_msg = lang.t("已停止 WSL2 PX4 SITL 进程", "Stopped WSL2 PX4 SITL").to_string();
                             }
-                        } else if flat_button(ui, lang.t("启动 WSL2 PX4", "Launch WSL2 PX4"), true).clicked() {
+                        } else if flat_button(ui, lang.t("启动 WSL2 PX4", "Launch PX4"), true).clicked() {
                             match self.hil_bridge.launch_wsl2_px4_sitl(&self.wsl_path) {
                                 Ok(msg) | Err(msg) => self.status_msg = msg,
                             }
+                        }
+                        if demo_running {
+                            if flat_button(ui, lang.t("停止脚本", "Stop Demo"), true).clicked() {
+                                if let Some(mut c) = self.demo_child.take() {
+                                    let _ = c.kill();
+                                }
+                            }
+                        } else if flat_button(ui, lang.t("演示飞行", "Run Demo"), false).clicked() {
+                            self.launch_mavlink_demo();
                         }
                     });
 

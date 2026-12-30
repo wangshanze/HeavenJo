@@ -31,6 +31,7 @@ PX4_MAIN_AUTO     = 4
 PX4_MAIN_OFFBOARD = 6
 PX4_SUB_LOITER    = 3
 MAV_MODE_FLAG_CUSTOM_MODE_ENABLED = 1
+MAV_MODE_FLAG_SAFETY_ARMED        = 128
 
 
 def send_pos(conn, t0: float, x: float, y: float, z: float, yaw: float = 0.0) -> None:
@@ -59,6 +60,22 @@ def send_ctbr(conn, t0: float, thrust_norm: float, wx: float, wy: float, wz: flo
     )
 
 
+def drain_state(conn, state: dict) -> None:
+    while True:
+        msg = conn.recv_match(blocking=False)
+        if msg is None:
+            break
+        mtype = msg.get_type()
+        if mtype == "HEARTBEAT" and msg.get_srcSystem() == conn.target_system:
+            state["armed"] = bool(int(msg.base_mode) & MAV_MODE_FLAG_SAFETY_ARMED)
+        elif mtype == "LOCAL_POSITION_NED":
+            state["pos"] = (float(msg.x), float(msg.y), float(msg.z))
+        elif mtype == "ODOMETRY":
+            state["pos"] = (float(msg.x), float(msg.y), float(msg.z))
+        elif mtype == "STATUSTEXT":
+            print(f"[PX4] {msg.text}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="HeavenJo pure-pymavlink offboard demo")
     parser.add_argument("--url", default="udpin:0.0.0.0:14540", help="MAVLink endpoint (UDP or serial)")
@@ -66,51 +83,83 @@ def main() -> None:
 
     print(f"[pymavlink] Connecting to {args.url} ...")
     conn = mavutil.mavlink_connection(args.url, source_system=255)
-    hb = conn.wait_heartbeat(timeout=10.0)
+    hb = conn.wait_heartbeat(timeout=15.0)
     if hb is None:
         raise SystemExit("Timed out waiting for PX4 heartbeat on " + args.url)
     print(f"[pymavlink] Connected to sys={conn.target_system} comp={conn.target_component}")
 
     t0 = time.monotonic()
+    state = {"armed": bool(int(hb.base_mode) & MAV_MODE_FLAG_SAFETY_ARMED), "pos": (0.0, 0.0, 0.0)}
 
-    # 1. Pre-stream 15 position setpoints (standard PX4 Offboard requirement)
+    # Capture current local XY so takeoff lifts straight up from spawn position
     for _ in range(15):
-        send_pos(conn, t0, 1.0, 0.0, -1.5, 0.0)
+        drain_state(conn, state)
+        x0, y0, _ = state["pos"]
+        send_pos(conn, t0, x0, y0, -1.5, 0.0)
         time.sleep(0.03)
+    x0, y0, _ = state["pos"]
 
-    # 2. Switch to PX4 OFFBOARD mode & ARM
-    conn.mav.command_long_send(
-        conn.target_system, conn.target_component,
-        mavlink2.MAV_CMD_DO_SET_MODE, 0,
-        MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, PX4_MAIN_OFFBOARD, 0, 0, 0, 0, 0,
-    )
-    conn.mav.command_long_send(
-        conn.target_system, conn.target_component,
-        mavlink2.MAV_CMD_COMPONENT_ARM_DISARM, 0,
-        1.0, 0.0, 0, 0, 0, 0, 0,
-    )
-    print("[pymavlink] Armed & OFFBOARD — taking off to [1.0, 0.0, -1.5] m ...")
-    for _ in range(90):
-        send_pos(conn, t0, 1.0, 0.0, -1.5, 0.0)
-        time.sleep(0.02)
+    # 1. Switch to OFFBOARD & ARM (retry every 0.5s up to 10s until PX4 confirms ARMED)
+    print(f"[pymavlink] Requesting OFFBOARD + ARM (target=[{x0:.2f}, {y0:.2f}, -1.50] m) ...")
+    arm_deadline = time.monotonic() + 10.0
+    last_req = 0.0
+    while time.monotonic() < arm_deadline and not state["armed"]:
+        send_pos(conn, t0, x0, y0, -1.5, 0.0)
+        if time.monotonic() - last_req >= 0.5:
+            last_req = time.monotonic()
+            conn.mav.command_long_send(
+                conn.target_system, conn.target_component,
+                mavlink2.MAV_CMD_DO_SET_MODE, 0,
+                MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, PX4_MAIN_OFFBOARD, 0, 0, 0, 0, 0,
+            )
+            conn.mav.command_long_send(
+                conn.target_system, conn.target_component,
+                mavlink2.MAV_CMD_COMPONENT_ARM_DISARM, 0,
+                1.0, 0.0, 0, 0, 0, 0, 0,
+            )
+        drain_state(conn, state)
+        time.sleep(0.025)
 
-    # 3. Position waypoint forward
-    print("[pymavlink] Flying POSITION -> [2.8, 0.0, -1.5] m ...")
-    for _ in range(110):
-        send_pos(conn, t0, 2.8, 0.0, -1.5, 0.0)
-        time.sleep(0.02)
+    if not state["armed"]:
+        raise SystemExit("[pymavlink] Failed to arm within 10s (ensure PX4 prints 'Ready for takeoff!').")
+
+    # 2. Climb to 1.5m and stabilize (wait for real altitude climb — works for both SoftPX4 & real PX4 SITL!)
+    print("[pymavlink] ARMED! Climbing to 1.5m ...")
+    climb_deadline = time.monotonic() + 8.0
+    reached_since = None
+    while time.monotonic() < climb_deadline:
+        send_pos(conn, t0, x0, y0, -1.5, 0.0)
+        drain_state(conn, state)
+        alt = -state["pos"][2]
+        if alt >= 1.25:
+            if reached_since is None:
+                reached_since = time.monotonic()
+                print(f"[pymavlink] Reached altitude {alt:.2f}m, stabilizing ...")
+            elif time.monotonic() - reached_since >= 0.8:
+                break
+        time.sleep(0.025)
+
+    # 3. Position waypoint forward (+1.8m North)
+    tx = x0 + 1.8
+    print(f"[pymavlink] Flying POSITION -> [{tx:.2f}, {y0:.2f}, -1.50] m ...")
+    for _ in range(120):
+        send_pos(conn, t0, tx, y0, -1.5, 0.0)
+        drain_state(conn, state)
+        time.sleep(0.025)
 
     # 4. Velocity lateral + yaw rate
     print("[pymavlink] Flying VELOCITY [0.0, 0.8, 0.0] m/s ...")
     for _ in range(70):
         send_vel(conn, t0, 0.0, 0.8, 0.0, yaw_rate=0.25)
-        time.sleep(0.02)
+        drain_state(conn, state)
+        time.sleep(0.025)
 
-    # 5. Brief CTBR (normalized thrust + roll rate)
+    # 5. Brief CTBR (normalized thrust + gentle roll rate)
     print("[pymavlink] Testing CTBR (thrust=0.73, roll_rate=+0.15 rad/s) ...")
-    for _ in range(30):
+    for _ in range(25):
         send_ctbr(conn, t0, 0.73, 0.15, 0.0, 0.0)
-        time.sleep(0.02)
+        drain_state(conn, state)
+        time.sleep(0.025)
 
     # 6. Return to HOLD mode
     conn.mav.command_long_send(
@@ -118,7 +167,7 @@ def main() -> None:
         mavlink2.MAV_CMD_DO_SET_MODE, 0,
         MAV_MODE_FLAG_CUSTOM_MODE_ENABLED, PX4_MAIN_AUTO, PX4_SUB_LOITER, 0, 0, 0, 0,
     )
-    print("[pymavlink] Switched to HOLD. Done!")
+    print(f"[pymavlink] Switched to HOLD at pos={tuple(round(v, 2) for v in state['pos'])}. Done!")
     time.sleep(0.3)
     conn.close()
 
