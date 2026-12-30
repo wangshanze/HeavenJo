@@ -703,8 +703,9 @@ impl PX4HilBridge {
         if let Some(ref l) = self.listener {
             if let Ok((s, addr)) = l.accept() {
                 let _ = s.set_nodelay(true);
-                // Short timeout keeps Desktop Studio at 120 FPS even while PX4 SITL boots
+                // Short read AND write timeouts ensure exchange_step NEVER blocks forever if PX4 stalls/exits!
                 let _ = s.set_read_timeout(Some(Duration::from_millis(8)));
+                let _ = s.set_write_timeout(Some(Duration::from_millis(20)));
                 self.stream = Some(s);
                 self.connected = true;
                 self.peer_label = format!("{addr}");
@@ -890,14 +891,25 @@ impl PX4HilBridge {
         (self.last_motor_cmd, self.last_armed, got_reply)
     }
 
-    /// Spawn WSL2 PX4 SITL directly (static helper so UI can manage process while worker thread owns TCP :4560).
+    pub fn disconnect_client(&mut self) {
+        self.connected = false;
+        self.stream = None;
+        self.rx_count = 0;
+        self.last_armed = false;
+        self.last_motor_cmd = [0.0; 4];
+        self.lockstep_time_us = 0;
+        self.last_gps_time_us = 0;
+        self.parser = MavlinkParser::default();
+        self.peer_label = format!("Waiting TCP :{}", self.tcp_port);
+    }
+
+    /// Spawn WSL2 PX4 SITL fully asynchronously (ZERO blocking `.status()` on UI thread!).
     pub fn spawn_wsl2_px4_process(px4_dir_wsl: &str, tcp_port: u16, hover_throttle: f64) -> Result<(Child, String), String> {
-        let _ = Command::new("wsl.exe")
-            .args(["--", "bash", "-lc", "pkill -f 'build/px4_sitl_default/bin/px4' >/dev/null 2>&1 || true"])
-            .status();
         let hover_sq = (hover_throttle * hover_throttle).clamp(0.25, 0.80);
         let bash_cmd = format!(
-            "cd {dir} && \
+            "pkill -9 -f 'build/px4_sitl_default/bin/px4' >/dev/null 2>&1 || true; \
+             sleep 0.25; \
+             cd {dir} && \
              if [ ! -x build/px4_sitl_default/bin/px4 ]; then echo 'PX4 binary not built yet'; exit 2; fi; \
              NET_MODE=$(wslinfo --networking-mode 2>/dev/null || echo nat); \
              if [ \"$NET_MODE\" = \"mirrored\" ]; then \
@@ -926,7 +938,7 @@ impl PX4HilBridge {
             let _ = c.kill();
         }
         let _ = Command::new("wsl.exe")
-            .args(["--", "bash", "-lc", "pkill -f 'build/px4_sitl_default/bin/px4' >/dev/null 2>&1 || true"])
+            .args(["--", "bash", "-lc", "pkill -9 -f 'build/px4_sitl_default/bin/px4' >/dev/null 2>&1 || true"])
             .spawn();
     }
 

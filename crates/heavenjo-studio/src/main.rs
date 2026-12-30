@@ -170,6 +170,7 @@ struct SitlShared {
     running: bool,
     speed_mult: usize,
     stop: bool,
+    reset_spec: Option<AirframeSpec>,
     pending_collision: Option<([f64; 3], f64)>,
 }
 
@@ -472,8 +473,23 @@ impl HeavenJoApp {
         self.clear_plots();
         self.reset_setpoints_for_mode(self.control_mode);
         if self.backend_mode == BackendMode::Wsl2Px4Sitl {
-            self.stop_sitl_worker();
-            let _ = self.start_sitl_worker();
+            if let Some(mut c) = self.demo_child.take() {
+                let _ = c.kill();
+            }
+            PX4HilBridge::kill_wsl2_px4_process(&mut self.wsl_child);
+            if let Some(ref s) = self.sitl_shared {
+                if let Ok(mut g) = s.lock() {
+                    g.reset_spec = Some(self.spec.clone());
+                    g.quad_state = self.quad.state;
+                    g.connected = false;
+                    g.rx_count = 0;
+                    g.last_armed = false;
+                    g.rt_ratio = 0.0;
+                    g.peer_label = "Waiting TCP :4560".to_string();
+                }
+            } else {
+                let _ = self.start_sitl_worker();
+            }
         }
     }
 
@@ -569,7 +585,22 @@ impl HeavenJoApp {
     fn start_sitl_worker(&mut self) -> Result<(), String> {
         self.stop_sitl_worker();
         let mut bridge = PX4HilBridge::new(4560);
-        bridge.start().map_err(|e| e.to_string())?;
+        let mut bind_err = String::new();
+        for _ in 0..8 {
+            match bridge.start() {
+                Ok(()) => {
+                    bind_err.clear();
+                    break;
+                }
+                Err(e) => {
+                    bind_err = e.to_string();
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+            }
+        }
+        if !bind_err.is_empty() {
+            return Err(bind_err);
+        }
         let spec = self.spec.clone();
         let mut quad_bg = Quad6DoF::new(spec);
         quad_bg.reset([1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
@@ -584,6 +615,7 @@ impl HeavenJoApp {
             running: self.running,
             speed_mult: self.speed_mult,
             stop: false,
+            reset_spec: None,
             pending_collision: None,
         }));
         let shared_bg = Arc::clone(&shared);
@@ -593,29 +625,59 @@ impl HeavenJoApp {
             let mut rt_win_t = Instant::now();
             let mut rt_sim_acc = 0.0_f64;
             let mut rt_ratio = 0.0_f64;
+            let mut was_connected = false;
             loop {
-                let (stop, running, speed_mult, pending_col) = {
+                let (stop, running, speed_mult, reset_spec, pending_col) = {
                     let Ok(mut g) = shared_bg.lock() else { break };
-                    (g.stop, g.running, g.speed_mult.max(1), g.pending_collision.take())
+                    (
+                        g.stop,
+                        g.running,
+                        g.speed_mult.max(1),
+                        g.reset_spec.take(),
+                        g.pending_collision.take(),
+                    )
                 };
                 if stop {
                     break;
+                }
+                if let Some(new_spec) = reset_spec {
+                    bridge.disconnect_client();
+                    was_connected = false;
+                    quad_bg = Quad6DoF::new(new_spec);
+                    quad_bg.reset([1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
+                    rt_ratio = 0.0;
+                    rt_sim_acc = 0.0;
+                    rt_win_t = Instant::now();
+                    next_tick = Instant::now();
                 }
                 if let Some((normal, pen)) = pending_col {
                     quad_bg.apply_collision_impulse(normal, pen, 0.35, true);
                 }
 
                 if !bridge.accept_if_pending() {
+                    was_connected = false;
                     if let Ok(mut g) = shared_bg.lock() {
                         g.connected = false;
                         g.peer_label = bridge.peer_label.clone();
                         g.rt_ratio = 0.0;
+                        g.rx_count = 0;
+                        g.last_armed = false;
                     }
                     std::thread::sleep(Duration::from_millis(5));
                     next_tick = Instant::now();
                     rt_win_t = Instant::now();
                     rt_sim_acc = 0.0;
                     continue;
+                }
+
+                // Fresh PX4 connection accepted -> guarantee sim_time = 0.0 so PX4 NEVER sees a timestamp jump!
+                if !was_connected {
+                    was_connected = true;
+                    quad_bg.reset([1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
+                    next_tick = Instant::now();
+                    rt_win_t = Instant::now();
+                    rt_sim_acc = 0.0;
+                    rt_ratio = 0.0;
                 }
 
                 if !running {
@@ -679,9 +741,8 @@ impl HeavenJoApp {
                 g.stop = true;
             }
         }
-        if let Some(h) = self.sitl_thread.take() {
-            let _ = h.join();
-        }
+        // Detach rather than blocking UI thread on join() — worker exits within <=20ms on its own!
+        let _ = self.sitl_thread.take();
         self.sitl_shared = None;
     }
 
@@ -1282,6 +1343,19 @@ impl HeavenJoApp {
                                 self.status_msg = lang.t("已停止 WSL2 PX4 SITL 进程", "Stopped WSL2 PX4 SITL").to_string();
                             }
                         } else if flat_button(ui, lang.t("启动 WSL2 PX4", "Launch PX4"), true).clicked() {
+                            // Drop any stale TCP session & reset sim clock before spawning fresh PX4
+                            self.quad.reset([1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
+                            self.clear_plots();
+                            if let Some(ref s) = self.sitl_shared {
+                                if let Ok(mut g) = s.lock() {
+                                    g.reset_spec = Some(self.spec.clone());
+                                    g.quad_state = self.quad.state;
+                                    g.connected = false;
+                                    g.rx_count = 0;
+                                    g.last_armed = false;
+                                    g.rt_ratio = 0.0;
+                                }
+                            }
                             match PX4HilBridge::spawn_wsl2_px4_process(&self.wsl_path, 4560, self.spec.hover_throttle()) {
                                 Ok((child, msg)) => {
                                     self.wsl_child = Some(child);
