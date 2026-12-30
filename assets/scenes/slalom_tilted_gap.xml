@@ -32,8 +32,8 @@
   </default>
 
   <worldbody>
-    <light name="key_light" pos="4.0 -2.0 4.0" dir="0.2 0.2 -1.0" diffuse="0.52 0.50 0.48" directional="true"/>
-    <light name="fill_light" pos="10.0 2.5 3.8" dir="-0.3 -0.2 -1.0" diffuse="0.30 0.32 0.36" directional="true"/>
+    <light name="key_light" pos="4.0 -2.0 4.0" dir="0.2 0.2 -1.0" diffuse="0.52 0.50 0.48" directional="true" castshadow="true"/>
+    <light name="fill_light" pos="10.0 2.5 3.8" dir="-0.3 -0.2 -1.0" diffuse="0.30 0.32 0.36" directional="true" castshadow="false"/>
 
     <camera name="overview_cam" pos="-2.4 -6.6 5.6" xyaxes="0.580 -0.815 0.000 0.295 0.210 0.932" fovy="52"/>
 

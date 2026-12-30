@@ -31,8 +31,8 @@
   </default>
 
   <worldbody>
-    <light name="sun_key" pos="5.0 -4.0 8.0" dir="0.2 0.25 -1.0" diffuse="0.65 0.63 0.60" directional="true"/>
-    <light name="sun_fill" pos="12.0 5.0 6.0" dir="-0.3 -0.2 -1.0" diffuse="0.28 0.32 0.38" directional="true"/>
+    <light name="sun_key" pos="5.0 -4.0 8.0" dir="0.2 0.25 -1.0" diffuse="0.65 0.63 0.60" directional="true" castshadow="true"/>
+    <light name="sun_fill" pos="12.0 5.0 6.0" dir="-0.3 -0.2 -1.0" diffuse="0.28 0.32 0.38" directional="true" castshadow="false"/>
 
     <camera name="overview_cam" pos="-3.2 -7.2 5.8" xyaxes="0.58 -0.81 0.0 0.30 0.22 0.93" fovy="52"/>
 
