@@ -854,24 +854,31 @@ impl PX4HilBridge {
             if s.write_all(&out_bytes).is_err() {
                 drop_conn = true;
             } else {
+                // Loop reads until HIL_ACTUATOR_CONTROLS arrives (PX4 may send HEARTBEAT/COMMAND_LONG first!)
+                let deadline = Instant::now() + Duration::from_millis(20);
                 let mut rx = [0u8; 2048];
-                match s.read(&mut rx) {
-                    Ok(0) => drop_conn = true,
-                    Ok(n) => {
-                        for frame in self.parser.feed(&rx[..n]) {
-                            if frame.msg_id == MSG_HIL_ACTUATOR_CONTROLS {
-                                // Wire order: time_usec(0..8), flags(8..16), controls[16](16..80), mode(80)
-                                let b = &frame.payload;
-                                for k in 0..4 {
-                                    self.last_motor_cmd[k] = (rd_f32(b, 16 + k * 4) as f64).clamp(0.0, 1.0);
+                while !got_reply && Instant::now() < deadline {
+                    match s.read(&mut rx) {
+                        Ok(0) => {
+                            drop_conn = true;
+                            break;
+                        }
+                        Ok(n) => {
+                            for frame in self.parser.feed(&rx[..n]) {
+                                if frame.msg_id == MSG_HIL_ACTUATOR_CONTROLS {
+                                    // Wire order: time_usec(0..8), flags(8..16), controls[16](16..80), mode(80)
+                                    let b = &frame.payload;
+                                    for k in 0..4 {
+                                        self.last_motor_cmd[k] = (rd_f32(b, 16 + k * 4) as f64).clamp(0.0, 1.0);
+                                    }
+                                    self.last_armed = (b[80] & MAV_MODE_FLAG_SAFETY_ARMED) != 0;
+                                    self.rx_count += 1;
+                                    got_reply = true;
                                 }
-                                self.last_armed = (b[80] & MAV_MODE_FLAG_SAFETY_ARMED) != 0;
-                                self.rx_count += 1;
-                                got_reply = true;
                             }
                         }
+                        Err(_) => break,
                     }
-                    Err(_) => {}
                 }
             }
         }
@@ -883,12 +890,11 @@ impl PX4HilBridge {
         (self.last_motor_cmd, self.last_armed, got_reply)
     }
 
-    pub fn launch_wsl2_px4_sitl(&mut self, px4_dir_wsl: &str, hover_throttle: f64) -> Result<String, String> {
-        self.stop_wsl_process();
-        // Use wslinfo --networking-mode (zero dummy TCP probe!) so we never poison port 4560 accept()!
-        // Match PX4's quadratic thrust model (THR_MDL_FAC=1.0) & exact airframe hover thrust (u_hover^2)
-        // so PX4 lifts off crisply without sitting on the ground waiting for slow Z-integrator windup.
-        let port = self.tcp_port;
+    /// Spawn WSL2 PX4 SITL directly (static helper so UI can manage process while worker thread owns TCP :4560).
+    pub fn spawn_wsl2_px4_process(px4_dir_wsl: &str, tcp_port: u16, hover_throttle: f64) -> Result<(Child, String), String> {
+        let _ = Command::new("wsl.exe")
+            .args(["--", "bash", "-lc", "pkill -f 'build/px4_sitl_default/bin/px4' >/dev/null 2>&1 || true"])
+            .status();
         let hover_sq = (hover_throttle * hover_throttle).clamp(0.25, 0.80);
         let bash_cmd = format!(
             "cd {dir} && \
@@ -902,17 +908,36 @@ impl PX4HilBridge {
              fi; \
              PX4_SIM_MODEL=none_iris PX4_SIM_HOSTNAME=\"$SIM_HOST\" \
              PX4_PARAM_THR_MDL_FAC=1.0 PX4_PARAM_MPC_THR_HOVER={hover_sq:.3} \
+             PX4_PARAM_COM_SPOOLUP_TIME=0.4 PX4_PARAM_MPC_TKO_RAMP_T=0.3 \
              ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS",
             dir = px4_dir_wsl.trim()
         );
         match Command::new("wsl.exe").args(["--", "bash", "-lc", &bash_cmd]).spawn() {
-            Ok(child) => {
-                self.wsl_child = Some(child);
-                Ok(format!(
-                    "WSL2 PX4 SITL launched (THR_MDL_FAC=1.0, MPC_THR_HOVER={hover_sq:.3} -> :{port})"
-                ))
-            }
+            Ok(child) => Ok((
+                child,
+                format!("WSL2 PX4 SITL launched (THR_MDL_FAC=1.0, HOVER={hover_sq:.3} -> :{tcp_port})"),
+            )),
             Err(e) => Err(format!("Failed to launch wsl.exe: {e}")),
+        }
+    }
+
+    pub fn kill_wsl2_px4_process(child_opt: &mut Option<Child>) {
+        if let Some(mut c) = child_opt.take() {
+            let _ = c.kill();
+        }
+        let _ = Command::new("wsl.exe")
+            .args(["--", "bash", "-lc", "pkill -f 'build/px4_sitl_default/bin/px4' >/dev/null 2>&1 || true"])
+            .spawn();
+    }
+
+    pub fn launch_wsl2_px4_sitl(&mut self, px4_dir_wsl: &str, hover_throttle: f64) -> Result<String, String> {
+        self.stop_wsl_process();
+        match Self::spawn_wsl2_px4_process(px4_dir_wsl, self.tcp_port, hover_throttle) {
+            Ok((child, msg)) => {
+                self.wsl_child = Some(child);
+                Ok(msg)
+            }
+            Err(e) => Err(e),
         }
     }
 }

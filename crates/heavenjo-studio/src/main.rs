@@ -10,7 +10,8 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui::{
@@ -21,7 +22,7 @@ use egui_plot::{Legend, Line, Plot, PlotPoints};
 
 use heavenjo_core::frames::{ned_to_mujoco_pos, GRAVITY};
 use heavenjo_core::{
-    AirframeSpec, ControlMode, FlightFsm, PX4HilBridge, Quad6DoF, SoftPX4Controller, VirtualPX4Server,
+    AirframeSpec, ControlMode, FlightFsm, PX4HilBridge, Quad6DoF, QuadState, SoftPX4Controller, VirtualPX4Server,
 };
 use heavenjo_sim::composer::{detect_xml_kind, XmlKind};
 use heavenjo_sim::MujocoSim;
@@ -159,6 +160,19 @@ fn find_python_exe() -> String {
     "python".to_string()
 }
 
+struct SitlShared {
+    quad_state: QuadState,
+    connected: bool,
+    peer_label: String,
+    rx_count: u64,
+    last_armed: bool,
+    rt_ratio: f64,
+    running: bool,
+    speed_mult: usize,
+    stop: bool,
+    pending_collision: Option<([f64; 3], f64)>,
+}
+
 struct HeavenJoApp {
     lang: Lang,
     airframe: String,
@@ -171,7 +185,9 @@ struct HeavenJoApp {
     // Networking & external processes
     backend_mode: BackendMode,
     mav_server: VirtualPX4Server,
-    hil_bridge: PX4HilBridge,
+    sitl_shared: Option<Arc<Mutex<SitlShared>>>,
+    sitl_thread: Option<JoinHandle<()>>,
+    wsl_child: Option<Child>,
     wsl_path: String,
     wsl_probe_msg: Arc<Mutex<String>>,
     wsl_probing: Arc<Mutex<bool>>,
@@ -261,7 +277,9 @@ impl HeavenJoApp {
             mj: Arc::new(Mutex::new(mj_opt)),
             backend_mode: BackendMode::ManualSoftPx4,
             mav_server: VirtualPX4Server::new(14540, 14580),
-            hil_bridge: PX4HilBridge::new(4560),
+            sitl_shared: None,
+            sitl_thread: None,
+            wsl_child: None,
             wsl_path: "~/PX4-Autopilot".to_string(),
             wsl_probe_msg: Arc::new(Mutex::new(String::new())),
             wsl_probing: Arc::new(Mutex::new(false)),
@@ -453,6 +471,10 @@ impl HeavenJoApp {
         self.chase_yaw = 0.0;
         self.clear_plots();
         self.reset_setpoints_for_mode(self.control_mode);
+        if self.backend_mode == BackendMode::Wsl2Px4Sitl {
+            self.stop_sitl_worker();
+            let _ = self.start_sitl_worker();
+        }
     }
 
     /// Adaptive XML import: automatically distinguishes Scene-only, Airframe-only, and Combined XML!
@@ -544,6 +566,140 @@ impl HeavenJoApp {
         }
     }
 
+    fn start_sitl_worker(&mut self) -> Result<(), String> {
+        self.stop_sitl_worker();
+        let mut bridge = PX4HilBridge::new(4560);
+        bridge.start().map_err(|e| e.to_string())?;
+        let spec = self.spec.clone();
+        let mut quad_bg = Quad6DoF::new(spec);
+        quad_bg.reset([1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
+
+        let shared = Arc::new(Mutex::new(SitlShared {
+            quad_state: quad_bg.state,
+            connected: false,
+            peer_label: "Waiting TCP :4560".to_string(),
+            rx_count: 0,
+            last_armed: false,
+            rt_ratio: 0.0,
+            running: self.running,
+            speed_mult: self.speed_mult,
+            stop: false,
+            pending_collision: None,
+        }));
+        let shared_bg = Arc::clone(&shared);
+        let handle = std::thread::spawn(move || {
+            let dt_phys = 0.004_f64;
+            let mut next_tick = Instant::now();
+            let mut rt_win_t = Instant::now();
+            let mut rt_sim_acc = 0.0_f64;
+            let mut rt_ratio = 0.0_f64;
+            loop {
+                let (stop, running, speed_mult, pending_col) = {
+                    let Ok(mut g) = shared_bg.lock() else { break };
+                    (g.stop, g.running, g.speed_mult.max(1), g.pending_collision.take())
+                };
+                if stop {
+                    break;
+                }
+                if let Some((normal, pen)) = pending_col {
+                    quad_bg.apply_collision_impulse(normal, pen, 0.35, true);
+                }
+
+                if !bridge.accept_if_pending() {
+                    if let Ok(mut g) = shared_bg.lock() {
+                        g.connected = false;
+                        g.peer_label = bridge.peer_label.clone();
+                        g.rt_ratio = 0.0;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                    next_tick = Instant::now();
+                    rt_win_t = Instant::now();
+                    rt_sim_acc = 0.0;
+                    continue;
+                }
+
+                if !running {
+                    std::thread::sleep(Duration::from_millis(5));
+                    next_tick = Instant::now();
+                    continue;
+                }
+
+                // Pace exact 250 Hz * speed_mult on wall clock (decoupled 100% from GPU rendering FPS!)
+                let step_dur = Duration::from_secs_f64(dt_phys / (speed_mult as f64));
+                let now = Instant::now();
+                if bridge.rx_count > 0 && now < next_tick {
+                    let rem = next_tick - now;
+                    if rem > Duration::from_millis(1) {
+                        std::thread::sleep(rem - Duration::from_micros(500));
+                    } else {
+                        std::thread::yield_now();
+                    }
+                    continue;
+                }
+                next_tick = if now > next_tick + Duration::from_millis(40) {
+                    now + step_dur
+                } else {
+                    next_tick + step_dur
+                };
+
+                let (u, armed, ok) = bridge.exchange_step(&quad_bg.state);
+                if ok {
+                    quad_bg.state.armed = armed;
+                    quad_bg.step(u, dt_phys);
+                    rt_sim_acc += dt_phys;
+                }
+
+                let elapsed = rt_win_t.elapsed().as_secs_f64();
+                if elapsed >= 0.4 {
+                    rt_ratio = rt_sim_acc / elapsed;
+                    rt_win_t = Instant::now();
+                    rt_sim_acc = 0.0;
+                }
+
+                if let Ok(mut g) = shared_bg.lock() {
+                    g.quad_state = quad_bg.state;
+                    g.connected = bridge.connected;
+                    g.peer_label = bridge.peer_label.clone();
+                    g.rx_count = bridge.rx_count;
+                    g.last_armed = bridge.last_armed;
+                    g.rt_ratio = rt_ratio;
+                }
+            }
+            bridge.stop();
+        });
+
+        self.sitl_shared = Some(shared);
+        self.sitl_thread = Some(handle);
+        Ok(())
+    }
+
+    fn stop_sitl_worker(&mut self) {
+        if let Some(ref s) = self.sitl_shared {
+            if let Ok(mut g) = s.lock() {
+                g.stop = true;
+            }
+        }
+        if let Some(h) = self.sitl_thread.take() {
+            let _ = h.join();
+        }
+        self.sitl_shared = None;
+    }
+
+    fn is_wsl_running(&mut self) -> bool {
+        if let Some(ref mut c) = self.wsl_child {
+            match c.try_wait() {
+                Ok(Some(_)) => {
+                    self.wsl_child = None;
+                    false
+                }
+                Ok(None) => true,
+                Err(_) => false,
+            }
+        } else {
+            false
+        }
+    }
+
     fn switch_backend(&mut self, new_mode: BackendMode) {
         if new_mode == self.backend_mode {
             return;
@@ -551,7 +707,8 @@ impl HeavenJoApp {
         if self.backend_mode == BackendMode::MavlinkSoftPx4 {
             self.mav_server.stop();
         } else if self.backend_mode == BackendMode::Wsl2Px4Sitl {
-            self.hil_bridge.stop();
+            self.stop_sitl_worker();
+            PX4HilBridge::kill_wsl2_px4_process(&mut self.wsl_child);
         }
         self.backend_mode = new_mode;
         match new_mode {
@@ -585,13 +742,13 @@ impl HeavenJoApp {
             BackendMode::Wsl2Px4Sitl => {
                 self.quad.reset([1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
                 self.clear_plots();
-                match self.hil_bridge.start() {
+                match self.start_sitl_worker() {
                     Ok(()) => {
                         self.status_msg = self
                             .lang
                             .t(
-                                "WSL2 PX4 SITL TCP :4560 监听中（已旁路内置软飞控）",
-                                "WSL2 PX4 SITL TCP :4560 listening (Soft PX4 bypassed)",
+                                "WSL2 PX4 SITL 独立 250 Hz 锁步线程已就绪（TCP :4560）",
+                                "WSL2 PX4 SITL dedicated 250 Hz lockstep thread ready (TCP :4560)",
                             )
                             .to_string();
                     }
@@ -788,82 +945,55 @@ impl HeavenJoApp {
     }
 
     fn step_simulation(&mut self, dt_wall: f64) {
-        // Always keep MAVLink UDP heartbeats & SITL TCP listener responsive even while paused!
-        if !self.running {
-            match self.backend_mode {
-                BackendMode::MavlinkSoftPx4 => {
-                    self.last_mav_cmd = self.mav_server.poll(&self.quad.state);
-                    // Auto-resume physics if an external script arms the drone
-                    if self.last_mav_cmd.2 {
-                        self.running = true;
-                    }
+        // Sync running/speed to dedicated SITL background thread & read latest 250 Hz state (ZERO UI blocking!)
+        if self.backend_mode == BackendMode::Wsl2Px4Sitl {
+            if let Some(ref s) = self.sitl_shared {
+                if let Ok(mut g) = s.lock() {
+                    g.running = self.running;
+                    g.speed_mult = self.speed_mult;
+                    self.quad.state = g.quad_state;
                 }
-                BackendMode::Wsl2Px4Sitl => {
-                    self.hil_bridge.accept_if_pending();
+            }
+        } else if !self.running {
+            if self.backend_mode == BackendMode::MavlinkSoftPx4 {
+                self.last_mav_cmd = self.mav_server.poll(&self.quad.state);
+                if self.last_mav_cmd.2 {
+                    self.running = true;
                 }
-                BackendMode::ManualSoftPx4 => {}
             }
             return;
-        }
-        let dt_phys = 0.004;
-        match self.backend_mode {
-            BackendMode::Wsl2Px4Sitl => {
-                if self.hil_bridge.rx_count == 0 {
-                    // During PX4 boot, pump 1 monotonic HIL_SENSOR step per frame until lockstep engages
-                    let (u, armed, ok) = self.hil_bridge.exchange_step(&self.quad.state);
-                    if ok {
-                        self.quad.state.armed = armed;
-                        self.quad.step(u, dt_phys);
+        } else {
+            let dt_phys = 0.004;
+            self.phys_accum = (self.phys_accum + dt_wall * (self.speed_mult as f64)).min(0.04 * self.speed_mult as f64);
+            let mut steps = 0usize;
+            let max_steps = 40;
+            while self.phys_accum >= dt_phys && steps < max_steps {
+                let u = if self.backend_mode == BackendMode::MavlinkSoftPx4 {
+                    if steps % 5 == 0 {
+                        self.last_mav_cmd = self.mav_server.poll(&self.quad.state);
+                    }
+                    let (mode, act, armed) = self.last_mav_cmd;
+                    self.quad.state.armed = armed;
+                    if armed {
+                        self.ctrl.compute_motor_commands(&self.quad.state, act, mode, dt_phys)
+                    } else {
+                        [0.0; 4]
                     }
                 } else {
-                    // True 1.0x real-time lockstep pacing regardless of 60Hz/120Hz monitor refresh rate
-                    self.phys_accum = (self.phys_accum + dt_wall * (self.speed_mult as f64)).min(0.04 * self.speed_mult as f64);
-                    let mut steps = 0usize;
-                    let max_steps = 12 * self.speed_mult.min(2);
-                    while self.phys_accum >= dt_phys && steps < max_steps {
-                        let (u, armed, ok) = self.hil_bridge.exchange_step(&self.quad.state);
-                        if !ok {
-                            break;
-                        }
-                        self.quad.state.armed = armed;
-                        self.quad.step(u, dt_phys);
-                        self.phys_accum -= dt_phys;
-                        steps += 1;
+                    if self.manual_landing && self.quad.state.on_ground && self.quad.state.vel_ned[2].abs() < 0.15 {
+                        self.quad.state.armed = false;
+                        self.manual_landing = false;
                     }
-                }
-            }
-            BackendMode::MavlinkSoftPx4 | BackendMode::ManualSoftPx4 => {
-                self.phys_accum = (self.phys_accum + dt_wall * (self.speed_mult as f64)).min(0.04 * self.speed_mult as f64);
-                let mut steps = 0usize;
-                let max_steps = 40;
-                while self.phys_accum >= dt_phys && steps < max_steps {
-                    let u = if self.backend_mode == BackendMode::MavlinkSoftPx4 {
-                        if steps % 5 == 0 {
-                            self.last_mav_cmd = self.mav_server.poll(&self.quad.state);
-                        }
-                        let (mode, act, armed) = self.last_mav_cmd;
-                        self.quad.state.armed = armed;
-                        if armed {
-                            self.ctrl.compute_motor_commands(&self.quad.state, act, mode, dt_phys)
-                        } else {
-                            [0.0; 4]
-                        }
+                    if self.quad.state.armed {
+                        let act = self.manual_action_vec();
+                        self.ctrl.compute_motor_commands(&self.quad.state, act, self.control_mode, dt_phys)
                     } else {
-                        if self.manual_landing && self.quad.state.on_ground && self.quad.state.vel_ned[2].abs() < 0.15 {
-                            self.quad.state.armed = false;
-                            self.manual_landing = false;
-                        }
-                        if self.quad.state.armed {
-                            let act = self.manual_action_vec();
-                            self.ctrl.compute_motor_commands(&self.quad.state, act, self.control_mode, dt_phys)
-                        } else {
-                            [0.0; 4]
-                        }
-                    };
-                    self.quad.step(u, dt_phys);
-                    self.phys_accum -= dt_phys;
-                    steps += 1;
-                }
+                        [0.0; 4]
+                    }
+                };
+                self.quad.step(u, dt_phys);
+                self.phys_accum -= dt_phys;
+                steps += 1;
             }
         }
 
@@ -874,12 +1004,20 @@ impl HeavenJoApp {
                 if let Some(hit) = sim.get_collision(true) {
                     self.last_hit_name = hit.obstacle;
                     if self.crash_physics {
-                        self.quad.apply_collision_impulse(hit.normal_ned, hit.penetration_m, 0.35, true);
-                        if self.backend_mode == BackendMode::MavlinkSoftPx4 {
-                            self.mav_server.armed = false;
-                            self.mav_server.fsm = FlightFsm::Disarmed;
+                        if self.backend_mode == BackendMode::Wsl2Px4Sitl {
+                            if let Some(ref s) = self.sitl_shared {
+                                if let Ok(mut g) = s.lock() {
+                                    g.pending_collision = Some((hit.normal_ned, hit.penetration_m));
+                                }
+                            }
+                        } else {
+                            self.quad.apply_collision_impulse(hit.normal_ned, hit.penetration_m, 0.35, true);
+                            if self.backend_mode == BackendMode::MavlinkSoftPx4 {
+                                self.mav_server.armed = false;
+                                self.mav_server.fsm = FlightFsm::Disarmed;
+                            }
+                            sim.sync_pose_ned(self.quad.state.pos_ned, self.quad.state.quat_frd_to_ned);
                         }
-                        sim.sync_pose_ned(self.quad.state.pos_ned, self.quad.state.quat_frd_to_ned);
                     }
                 } else if !self.quad.state.crashed {
                     self.last_hit_name.clear();
@@ -1070,7 +1208,13 @@ impl HeavenJoApp {
                 }
 
                 BackendMode::Wsl2Px4Sitl => {
-                    let wsl_running = self.hil_bridge.is_wsl_running();
+                    let wsl_running = self.is_wsl_running();
+                    let (connected, peer_label, rx_count, last_armed, rt_ratio) = self
+                        .sitl_shared
+                        .as_ref()
+                        .and_then(|s| s.lock().ok())
+                        .map(|g| (g.connected, g.peer_label.clone(), g.rx_count, g.last_armed, g.rt_ratio))
+                        .unwrap_or((false, "Disconnected".to_string(), 0, false, 0.0));
                     let probing = self.wsl_probing.lock().map(|g| *g).unwrap_or(false);
                     let probe_raw = self.wsl_probe_msg.lock().map(|g| g.clone()).unwrap_or_default();
 
@@ -1080,17 +1224,24 @@ impl HeavenJoApp {
                         .min_col_width(88.0)
                         .show(ui, |ui| {
                             ui.label(RichText::new(lang.t("锁步链路", "Lockstep")).size(13.0).color(C_MUTED));
-                            let (st_txt, st_col) = if self.hil_bridge.connected {
-                                (lang.t("● TCP :4560 已锁步", "● TCP :4560 Linked"), C_OK)
+                            let (st_txt, st_col) = if connected {
+                                (
+                                    format!(
+                                        "{} ({:.2}×)",
+                                        lang.t("● TCP :4560 已锁步", "● TCP :4560 Linked"),
+                                        rt_ratio
+                                    ),
+                                    C_OK,
+                                )
                             } else {
-                                (lang.t("○ 监听 TCP :4560", "○ Waiting TCP :4560"), C_WARN)
+                                (lang.t("○ 监听 TCP :4560", "○ Waiting TCP :4560").to_string(), C_WARN)
                             };
                             ui.label(RichText::new(st_txt).size(13.0).strong().color(st_col));
                             ui.end_row();
 
                             ui.label(RichText::new(lang.t("对端 / 帧数", "Peer / RX")).size(13.0).color(C_MUTED));
                             ui.label(
-                                RichText::new(format!("{}  (RX {})", self.hil_bridge.peer_label, self.hil_bridge.rx_count))
+                                RichText::new(format!("{peer_label}  (RX {rx_count})"))
                                     .monospace()
                                     .size(12.5)
                                     .color(C_TEXT),
@@ -1098,7 +1249,7 @@ impl HeavenJoApp {
                             ui.end_row();
 
                             ui.label(RichText::new(lang.t("PX4 解锁", "PX4 Arm")).size(13.0).color(C_MUTED));
-                            let (arm_txt, arm_col) = if self.hil_bridge.last_armed {
+                            let (arm_txt, arm_col) = if last_armed {
                                 ("ARMED", C_OK)
                             } else {
                                 ("DISARMED", C_MUTED)
@@ -1127,12 +1278,16 @@ impl HeavenJoApp {
                         }
                         if wsl_running {
                             if flat_button(ui, lang.t("停止 PX4", "Stop PX4"), true).clicked() {
-                                self.hil_bridge.stop_wsl_process();
+                                PX4HilBridge::kill_wsl2_px4_process(&mut self.wsl_child);
                                 self.status_msg = lang.t("已停止 WSL2 PX4 SITL 进程", "Stopped WSL2 PX4 SITL").to_string();
                             }
                         } else if flat_button(ui, lang.t("启动 WSL2 PX4", "Launch PX4"), true).clicked() {
-                            match self.hil_bridge.launch_wsl2_px4_sitl(&self.wsl_path, self.spec.hover_throttle()) {
-                                Ok(msg) | Err(msg) => self.status_msg = msg,
+                            match PX4HilBridge::spawn_wsl2_px4_process(&self.wsl_path, 4560, self.spec.hover_throttle()) {
+                                Ok((child, msg)) => {
+                                    self.wsl_child = Some(child);
+                                    self.status_msg = msg;
+                                }
+                                Err(msg) => self.status_msg = msg,
                             }
                         }
                         if demo_running {
@@ -1486,8 +1641,14 @@ impl eframe::App for HeavenJoApp {
                                 format!(":14540 {}", self.mav_server.fsm.as_str()),
                             ),
                             BackendMode::Wsl2Px4Sitl => {
-                                if self.hil_bridge.connected {
-                                    (C_OK, "SITL :4560".to_string())
+                                let (conn, rt) = self
+                                    .sitl_shared
+                                    .as_ref()
+                                    .and_then(|s| s.lock().ok())
+                                    .map(|g| (g.connected, g.rt_ratio))
+                                    .unwrap_or((false, 0.0));
+                                if conn {
+                                    (C_OK, format!("SITL {rt:.1}×"))
                                 } else {
                                     (C_WARN, "WAIT :4560".to_string())
                                 }
@@ -1979,7 +2140,8 @@ impl eframe::App for HeavenJoApp {
             let _ = c.kill();
         }
         self.mav_server.stop();
-        self.hil_bridge.stop();
+        self.stop_sitl_worker();
+        PX4HilBridge::kill_wsl2_px4_process(&mut self.wsl_child);
         if let Ok(mut guard) = self.mj.lock() {
             if let Some(ref mut sim) = *guard {
                 sim.free_gl();
