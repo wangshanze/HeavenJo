@@ -702,10 +702,12 @@ impl PX4HilBridge {
         }
         if let Some(ref l) = self.listener {
             if let Ok((s, addr)) = l.accept() {
+                // CRITICAL on Windows Winsock: accepted TcpStream inherits nonblocking=true from TcpListener!
+                // Must switch accepted stream back to blocking mode so read_timeout/write_timeout work!
+                let _ = s.set_nonblocking(false);
                 let _ = s.set_nodelay(true);
-                // Short read AND write timeouts ensure exchange_step NEVER blocks forever if PX4 stalls/exits!
                 let _ = s.set_read_timeout(Some(Duration::from_millis(8)));
-                let _ = s.set_write_timeout(Some(Duration::from_millis(20)));
+                let _ = s.set_write_timeout(Some(Duration::from_millis(50)));
                 self.stream = Some(s);
                 self.connected = true;
                 self.peer_label = format!("{addr}");
@@ -911,7 +913,7 @@ impl PX4HilBridge {
              sleep 0.25; \
              cd {dir} && \
              if [ ! -x build/px4_sitl_default/bin/px4 ]; then echo 'PX4 binary not built yet'; exit 2; fi; \
-             NET_MODE=$(wslinfo --networking-mode 2>/dev/null || echo nat); \
+             NET_MODE=$(wslinfo --networking-mode 2>/dev/null | tr -d '\\r\\n' || echo nat); \
              if [ \"$NET_MODE\" = \"mirrored\" ]; then \
                SIM_HOST=127.0.0.1; \
              else \

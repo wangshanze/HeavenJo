@@ -709,6 +709,9 @@ impl HeavenJoApp {
                     quad_bg.state.armed = armed;
                     quad_bg.step(u, dt_phys);
                     rt_sim_acc += dt_phys;
+                } else if bridge.rx_count == 0 {
+                    // Gently pace boot handshake (~100 Hz) so we never flood TCP buffer while PX4 initializes
+                    std::thread::sleep(Duration::from_millis(4));
                 }
 
                 let elapsed = rt_win_t.elapsed().as_secs_f64();
