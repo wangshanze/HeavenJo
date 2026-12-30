@@ -10,7 +10,9 @@ pub mod vec_env;
 
 pub use airframes::{AirframeSpec, BatteryConfig, PX4Gains, RotorSpec};
 pub use frames::{Quat, Vec3, GRAVITY};
-pub use mavlink::{FlightFsm, PX4HilBridge, VirtualPX4Server};
+pub use mavlink::{
+    FlightFsm, OwnedWslPx4Process, PX4HilBridge, PX4InstanceConfig, VirtualPX4Server,
+};
 pub use quad_6dof::{Quad6DoF, QuadState};
 pub use soft_px4::{ControlMode, PX4ControlAllocator, SoftPX4Controller};
 pub use thrust_mapper::{

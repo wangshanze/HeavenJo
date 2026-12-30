@@ -65,6 +65,9 @@ class PX4HILBridge:
         self._conn_sock: Optional[socket.socket] = None
         self._serial = None
         self._wsl_proc: Optional[subprocess.Popen] = None
+        self._wsl_pidfile: Optional[str] = None
+        self._wsl_workdir: Optional[str] = None
+        self._wsl_distro: Optional[str] = None
 
         self.connected: bool = False
         self.peer_label: str = "Disconnected"
@@ -116,12 +119,8 @@ class PX4HILBridge:
             except Exception:
                 pass
             self._serial = None
-        if self._wsl_proc is not None:
-            try:
-                self._wsl_proc.terminate()
-            except Exception:
-                pass
-            self._wsl_proc = None
+        if self._wsl_pidfile is not None or self._wsl_proc is not None:
+            self._stop_owned_wsl_proc()
 
     def accept_if_pending(self) -> bool:
         """Non-blocking accept check for incoming PX4 SITL TCP connection."""
@@ -278,13 +277,63 @@ class PX4HILBridge:
 
         return self.last_motor_cmd.copy(), self.last_armed, got_reply
 
+    def _stop_owned_wsl_proc(self) -> None:
+        """Terminate ONLY the WSL2 PX4 process group owned by this bridge instance."""
+        if os.name == "nt" and self._wsl_pidfile:
+            import base64
+
+            pidfile = self._wsl_pidfile
+            workdir = self._wsl_workdir or ""
+            stop_script = (
+                f'PID=""\n'
+                f'if [ -f "{pidfile}" ]; then PID=$(tr -dc "0-9" < "{pidfile}" 2>/dev/null || true); fi\n'
+                'if [ -n "$PID" ] && [ "$PID" -gt 1 ] 2>/dev/null; then\n'
+                '  if kill -0 "$PID" 2>/dev/null; then\n'
+                '    kill -TERM -- -"$PID" 2>/dev/null || kill -TERM "$PID" 2>/dev/null || true\n'
+                '    for _ in 1 2 3 4 5 6 7 8; do kill -0 "$PID" 2>/dev/null || break; sleep 0.1; done\n'
+                '    kill -0 "$PID" 2>/dev/null && (kill -KILL -- -"$PID" 2>/dev/null || kill -KILL "$PID" 2>/dev/null || true)\n'
+                '  fi\n'
+                'fi\n'
+                f'rm -f "{pidfile}" 2>/dev/null || true\n'
+                f'[ -n "{workdir}" ] && rm -rf "{workdir}" 2>/dev/null || true\n'
+            )
+            b64 = base64.b64encode(stop_script.encode("utf-8")).decode("ascii")
+            cmd = ["wsl.exe"]
+            if self._wsl_distro:
+                cmd.extend(["-d", self._wsl_distro])
+            cmd.extend(["--exec", "bash", "-lc", f"echo {b64} | base64 -d | bash"])
+            try:
+                subprocess.run(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5.0,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+            except Exception:
+                pass
+        if self._wsl_proc is not None:
+            try:
+                self._wsl_proc.terminate()
+                self._wsl_proc.wait(timeout=1.0)
+            except Exception:
+                try:
+                    self._wsl_proc.kill()
+                except Exception:
+                    pass
+            self._wsl_proc = None
+        self._wsl_pidfile = None
+        self._wsl_workdir = None
+
     def launch_wsl2_px4_sitl(
         self,
         px4_dir_wsl: str = "~/PX4-Autopilot",
         airframe: str | AirframeSpec = "x500",
         distro: Optional[str] = None,
+        instance_id: Optional[int] = None,
     ) -> Tuple[bool, str]:
-        """Helper to spawn lightweight headless PX4 SITL (`none_iris`, zero Gazebo) inside WSL2.
+        """Helper to spawn a PID/PGID-owned headless PX4 SITL (`none_iris`) inside WSL2.
 
         Automatically exports exact per-airframe `THR_MDL_FAC`, `MPC_THR_HOVER`, and
         `CA_ROTOR0..3_{PX,PY,KM}` parameters matching `AirframeSpec`.
@@ -293,6 +342,12 @@ class PX4HILBridge:
             return False, "WSL2 launcher is only applicable on Windows hosts."
 
         import base64
+
+        self._stop_owned_wsl_proc()
+        inst = max(0, int(self.cfg.tcp_port) - 4560) if instance_id is None else int(instance_id)
+        token = f"{os.getpid()}_{inst}_{time.time_ns() % 1_000_000_000}"
+        pidfile = f"/tmp/heavenjo_py_px4_{token}.pid"
+        workdir = f"/tmp/heavenjo_py_px4_work_{token}"
 
         spec = get_airframe_spec(airframe) if isinstance(airframe, str) else airframe
         cal = spec.hover_calibration()
@@ -305,10 +360,8 @@ class PX4HILBridge:
             for i, r in enumerate(spec.rotors)
         )
         script = (
-            "pkill -9 -x px4 >/dev/null 2>&1 || true\n"
-            "sleep 0.25\n"
-            f"cd {px4_dir_wsl.strip()} || exit 2\n"
-            "if [ ! -x build/px4_sitl_default/bin/px4 ]; then echo 'PX4 binary not built yet'; exit 2; fi\n"
+            f"PX4_ROOT=$(cd {px4_dir_wsl.strip()} 2>/dev/null && pwd)\n"
+            "if [ -z \"$PX4_ROOT\" ] || [ ! -x \"$PX4_ROOT/build/px4_sitl_default/bin/px4\" ]; then echo 'PX4 binary not built yet' >&2; exit 2; fi\n"
             "NET_MODE=$(wslinfo --networking-mode 2>/dev/null | tr -d '\\r\\n' || echo nat)\n"
             "if [ \"$NET_MODE\" = \"mirrored\" ]; then\n"
             "  SIM_HOST=127.0.0.1\n"
@@ -316,6 +369,11 @@ class PX4HILBridge:
             "  SIM_HOST=$(ip route show default 2>/dev/null | awk '{print $3; exit}')\n"
             "  [ -z \"$SIM_HOST\" ] && SIM_HOST=127.0.0.1\n"
             "fi\n"
+            f"mkdir -p \"{workdir}\"\n"
+            "export PX4_ROOT\n"
+            f"export HEAVENJO_PIDFILE=\"{pidfile}\"\n"
+            f"export HEAVENJO_WORKDIR=\"{workdir}\"\n"
+            f"export HEAVENJO_INST=\"{inst}\"\n"
             "export PX4_SIM_MODEL=none_iris\n"
             "export PX4_SIM_HOSTNAME=\"$SIM_HOST\"\n"
             f"export PX4_PARAM_THR_MDL_FAC={thr_mdl_fac:.4f}\n"
@@ -324,7 +382,7 @@ class PX4HILBridge:
             f"{rotor_lines}\n"
             "export PX4_PARAM_COM_SPOOLUP_TIME=0.4\n"
             "export PX4_PARAM_MPC_TKO_RAMP_T=0.3\n"
-            "exec ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS\n"
+            "exec setsid bash -c 'echo $$ > \"$HEAVENJO_PIDFILE\"; exec \"$PX4_ROOT/build/px4_sitl_default/bin/px4\" -d \"$PX4_ROOT/build/px4_sitl_default/etc\" -s etc/init.d-posix/rcS -i \"$HEAVENJO_INST\" -w \"$HEAVENJO_WORKDIR\"'\n"
         )
         b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
         cmd = ["wsl.exe"]
@@ -340,9 +398,12 @@ class PX4HILBridge:
                 text=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
+            self._wsl_pidfile = pidfile
+            self._wsl_workdir = workdir
+            self._wsl_distro = distro
             return (
                 True,
-                f"Launched WSL2 PX4 SITL ({spec.name}, THR_MDL_FAC={thr_mdl_fac:.2f}, MPC_THR_HOVER={hover_thr:.4f})",
+                f"Launched WSL2 PX4 SITL ({spec.name}, inst={inst}, THR_MDL_FAC={thr_mdl_fac:.2f}, MPC_THR_HOVER={hover_thr:.4f})",
             )
         except FileNotFoundError:
             return False, "wsl.exe not found on this Windows machine."

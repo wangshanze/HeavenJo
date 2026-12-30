@@ -25,7 +25,8 @@ use egui_plot::{Legend, Line, Plot, PlotPoints};
 
 use heavenjo_core::frames::{ned_to_mujoco_pos, GRAVITY};
 use heavenjo_core::{
-    AirframeSpec, ControlMode, FlightFsm, PX4HilBridge, Quad6DoF, QuadState, SoftPX4Controller, VirtualPX4Server,
+    AirframeSpec, ControlMode, FlightFsm, OwnedWslPx4Process, PX4HilBridge, Quad6DoF, QuadState,
+    SoftPX4Controller, VirtualPX4Server,
 };
 use heavenjo_sim::composer::{detect_xml_kind, XmlKind};
 use heavenjo_sim::MujocoSim;
@@ -274,7 +275,7 @@ struct HeavenJoApp {
     mav_server: VirtualPX4Server,
     sitl_shared: Option<Arc<Mutex<SitlShared>>>,
     sitl_thread: Option<JoinHandle<()>>,
-    wsl_child: Option<Child>,
+    wsl_proc: Option<OwnedWslPx4Process>,
     wsl_path: String,
     wsl_probe_msg: Arc<Mutex<String>>,
     wsl_probing: Arc<Mutex<bool>>,
@@ -376,7 +377,7 @@ impl HeavenJoApp {
             mav_server: VirtualPX4Server::new(14540, 14580),
             sitl_shared: None,
             sitl_thread: None,
-            wsl_child: None,
+            wsl_proc: None,
             wsl_path: "~/PX4-Autopilot".to_string(),
             wsl_probe_msg: Arc::new(Mutex::new(String::new())),
             wsl_probing: Arc::new(Mutex::new(false)),
@@ -582,7 +583,7 @@ impl HeavenJoApp {
             if let Some(mut c) = self.demo_child.take() {
                 let _ = c.kill();
             }
-            PX4HilBridge::kill_wsl2_px4_process(&mut self.wsl_child);
+            PX4HilBridge::stop_owned_wsl_px4(&mut self.wsl_proc);
             if let Some(ref s) = self.sitl_shared {
                 if let Ok(mut g) = s.lock() {
                     g.reset_spec = Some(self.spec.clone());
@@ -860,14 +861,12 @@ impl HeavenJoApp {
     }
 
     fn is_wsl_running(&mut self) -> bool {
-        if let Some(ref mut c) = self.wsl_child {
-            match c.try_wait() {
-                Ok(Some(_)) => {
-                    self.wsl_child = None;
-                    false
-                }
-                Ok(None) => true,
-                Err(_) => false,
+        if let Some(ref mut p) = self.wsl_proc {
+            if p.is_running() {
+                true
+            } else {
+                self.wsl_proc = None;
+                false
             }
         } else {
             false
@@ -882,7 +881,7 @@ impl HeavenJoApp {
             self.mav_server.stop();
         } else if self.backend_mode == BackendMode::Wsl2Px4Sitl {
             self.stop_sitl_worker();
-            PX4HilBridge::kill_wsl2_px4_process(&mut self.wsl_child);
+            PX4HilBridge::stop_owned_wsl_px4(&mut self.wsl_proc);
         }
         self.backend_mode = new_mode;
         match new_mode {
@@ -1505,11 +1504,13 @@ impl HeavenJoApp {
                         }
                         if wsl_running {
                             if flat_button(ui, lang.t("停止 PX4", "Stop PX4"), true).clicked() {
-                                PX4HilBridge::kill_wsl2_px4_process(&mut self.wsl_child);
+                                PX4HilBridge::stop_owned_wsl_px4(&mut self.wsl_proc);
                                 self.status_msg = lang.t("已停止 WSL2 PX4 SITL 进程", "Stopped WSL2 PX4 SITL").to_string();
-                                push_log(&self.app_logs, LogLevel::Warn, "[SITL] Stopped WSL2 PX4 process");
+                                push_log(&self.app_logs, LogLevel::Warn, "[SITL] Stopped owned WSL2 PX4 process");
                             }
                         } else if flat_button(ui, lang.t("启动 WSL2 PX4", "Launch PX4"), true).clicked() {
+                            // Stop any previous process owned by THIS Studio instance before launching a fresh one
+                            PX4HilBridge::stop_owned_wsl_px4(&mut self.wsl_proc);
                             // Drop any stale TCP session & reset sim clock before spawning fresh PX4
                             self.quad.reset([1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
                             self.clear_plots();
@@ -1523,30 +1524,15 @@ impl HeavenJoApp {
                                     g.rt_ratio = 0.0;
                                 }
                             }
-                            match PX4HilBridge::spawn_wsl2_px4_process(&self.wsl_path, 4560, &self.spec) {
-                                Ok((mut child, msg)) => {
+                            let logs = Arc::clone(&self.app_logs);
+                            match PX4HilBridge::spawn_owned_wsl2_px4(&self.wsl_path, 0, &self.spec, move |line, _is_err| {
+                                if let Some((lvl, txt)) = classify_px4_line(&line) {
+                                    push_log(&logs, lvl, txt);
+                                }
+                            }) {
+                                Ok((proc_handle, msg)) => {
                                     push_log(&self.app_logs, LogLevel::Info, format!("[SITL] {msg}"));
-                                    if let Some(stdout) = child.stdout.take() {
-                                        let logs = Arc::clone(&self.app_logs);
-                                        std::thread::spawn(move || {
-                                            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                                                if let Some((lvl, txt)) = classify_px4_line(&line) {
-                                                    push_log(&logs, lvl, txt);
-                                                }
-                                            }
-                                        });
-                                    }
-                                    if let Some(stderr) = child.stderr.take() {
-                                        let logs = Arc::clone(&self.app_logs);
-                                        std::thread::spawn(move || {
-                                            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                                                if let Some((lvl, txt)) = classify_px4_line(&line) {
-                                                    push_log(&logs, lvl, txt);
-                                                }
-                                            }
-                                        });
-                                    }
-                                    self.wsl_child = Some(child);
+                                    self.wsl_proc = Some(proc_handle);
                                     self.status_msg = msg;
                                 }
                                 Err(msg) => {
@@ -2465,7 +2451,7 @@ impl eframe::App for HeavenJoApp {
         }
         self.mav_server.stop();
         self.stop_sitl_worker();
-        PX4HilBridge::kill_wsl2_px4_process(&mut self.wsl_child);
+        PX4HilBridge::stop_owned_wsl_px4(&mut self.wsl_proc);
         if let Ok(mut guard) = self.mj.lock() {
             if let Some(ref mut sim) = *guard {
                 sim.free_gl();

@@ -319,19 +319,29 @@ pub struct RustSitlSim {
 #[pymethods]
 impl RustSitlSim {
     #[new]
-    #[pyo3(signature = (airframe="x500", tcp_port=4560))]
-    fn new(airframe: &str, tcp_port: u16) -> PyResult<Self> {
+    #[pyo3(signature = (airframe="x500", tcp_port=4560, instance_id=None))]
+    fn new(airframe: &str, tcp_port: u16, instance_id: Option<u16>) -> PyResult<Self> {
         let spec = AirframeSpec::from_name(airframe)
             .ok_or_else(|| PyValueError::new_err(format!("Unknown airframe: {airframe}")))?;
         let mut quad = Quad6DoF::new(spec.clone());
         quad.reset([0.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
-        let bridge = PX4HilBridge::new(tcp_port);
+        let inst = instance_id.unwrap_or_else(|| tcp_port.saturating_sub(4560));
+        let bridge = PX4HilBridge::with_instance(heavenjo_core::PX4InstanceConfig {
+            instance_id: inst,
+            tcp_port,
+            udp_client_port: 14540 + inst,
+            udp_server_port: 14580 + inst,
+        });
         Ok(Self {
             spec,
             quad,
             bridge,
             last_motor_cmd: [0.0; 4],
         })
+    }
+
+    fn wsl_pid(&self) -> Option<u32> {
+        self.bridge.wsl_pid()
     }
 
     fn start(&mut self) -> PyResult<()> {

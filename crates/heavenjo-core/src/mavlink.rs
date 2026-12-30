@@ -698,9 +698,124 @@ impl VirtualPX4Server {
 }
 
 // =============================================================================
-// PX4 Lockstep HIL Bridge (TCP :4560 for WSL2 / Linux PX4 SITL)
+// Multi-instance PX4 port allocation & PID/PGID-owned WSL2 PX4 Process Lifecycle
+// =============================================================================
+#[derive(Debug, Clone, Copy)]
+pub struct PX4InstanceConfig {
+    pub instance_id: u16,
+    pub tcp_port: u16,
+    pub udp_client_port: u16,
+    pub udp_server_port: u16,
+}
+
+impl PX4InstanceConfig {
+    pub fn from_instance(instance_id: u16) -> Self {
+        Self {
+            instance_id,
+            tcp_port: 4560 + instance_id,
+            udp_client_port: 14540 + instance_id,
+            udp_server_port: 14580 + instance_id,
+        }
+    }
+}
+
+impl Default for PX4InstanceConfig {
+    fn default() -> Self {
+        Self::from_instance(0)
+    }
+}
+
+/// Strictly owned WSL2 PX4 SITL process handle.
+/// Tracks the exact Linux PID / process group created by THIS HeavenJo instance
+/// and NEVER executes global `pkill -9 -x px4`.
+pub struct OwnedWslPx4Process {
+    pub instance_id: u16,
+    pub token: String,
+    pub pidfile_wsl: String,
+    pub workdir_wsl: String,
+    pub wsl_pid: Arc<Mutex<Option<u32>>>,
+    child: Option<Child>,
+}
+
+impl OwnedWslPx4Process {
+    pub fn is_running(&mut self) -> bool {
+        if let Some(ref mut c) = self.child {
+            match c.try_wait() {
+                Ok(Some(_)) => {
+                    self.child = None;
+                    false
+                }
+                Ok(None) => true,
+                Err(_) => false,
+            }
+        } else {
+            false
+        }
+    }
+
+    pub fn pid_in_wsl(&self) -> Option<u32> {
+        self.wsl_pid.lock().ok().and_then(|g| *g)
+    }
+
+    /// Gracefully terminate ONLY this instance's owned WSL2 PX4 process group (SIGTERM -> wait -> SIGKILL).
+    pub fn stop(&mut self) {
+        let known_pid = self.pid_in_wsl();
+        let pidfile = self.pidfile_wsl.clone();
+        let workdir = self.workdir_wsl.clone();
+        let pid_hint = known_pid.map(|p| p.to_string()).unwrap_or_default();
+
+        // Only signal THIS owned PID/PGID (never pkill all px4 processes!)
+        let stop_script = format!(
+            "PID=\"{pid_hint}\"\n\
+             if [ -z \"$PID\" ] && [ -f \"{pidfile}\" ]; then\n\
+               PID=$(tr -dc '0-9' < \"{pidfile}\" 2>/dev/null || true)\n\
+             fi\n\
+             if [ -n \"$PID\" ] && [ \"$PID\" -gt 1 ] 2>/dev/null; then\n\
+               if kill -0 \"$PID\" 2>/dev/null; then\n\
+                 kill -TERM -- -\"$PID\" 2>/dev/null || kill -TERM \"$PID\" 2>/dev/null || true\n\
+                 for _ in 1 2 3 4 5 6 7 8; do\n\
+                   kill -0 \"$PID\" 2>/dev/null || break\n\
+                   sleep 0.1\n\
+                 done\n\
+                 if kill -0 \"$PID\" 2>/dev/null; then\n\
+                   kill -KILL -- -\"$PID\" 2>/dev/null || kill -KILL \"$PID\" 2>/dev/null || true\n\
+                 fi\n\
+               fi\n\
+             fi\n\
+             rm -f \"{pidfile}\" 2>/dev/null || true\n\
+             rm -rf \"{workdir}\" 2>/dev/null || true\n"
+        );
+        let cmd_arg = wsl_run_script_arg(&stop_script);
+        let _ = wsl_command()
+            .args(["--exec", "bash", "-lc", &cmd_arg])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+        if let Ok(mut g) = self.wsl_pid.lock() {
+            *g = None;
+        }
+    }
+}
+
+impl Drop for OwnedWslPx4Process {
+    fn drop(&mut self) {
+        if self.child.is_some() || self.pid_in_wsl().is_some() {
+            self.stop();
+        }
+    }
+}
+
+// =============================================================================
+// PX4 Lockstep HIL Bridge (TCP :4560+i for WSL2 / Linux PX4 SITL)
 // =============================================================================
 pub struct PX4HilBridge {
+    pub instance_id: u16,
     pub tcp_port: u16,
     pub connected: bool,
     pub peer_label: String,
@@ -709,7 +824,7 @@ pub struct PX4HilBridge {
     pub rx_count: u64,
     listener: Option<TcpListener>,
     stream: Option<TcpStream>,
-    wsl_child: Option<Child>,
+    wsl_proc: Option<OwnedWslPx4Process>,
     wsl_logs: Arc<Mutex<Vec<String>>>,
     parser: MavlinkParser,
     seq: u8,
@@ -720,8 +835,19 @@ pub struct PX4HilBridge {
 
 impl PX4HilBridge {
     pub fn new(tcp_port: u16) -> Self {
-        Self {
+        let instance_id = tcp_port.saturating_sub(4560);
+        Self::with_instance(PX4InstanceConfig {
+            instance_id,
             tcp_port,
+            udp_client_port: 14540 + instance_id,
+            udp_server_port: 14580 + instance_id,
+        })
+    }
+
+    pub fn with_instance(cfg: PX4InstanceConfig) -> Self {
+        Self {
+            instance_id: cfg.instance_id,
+            tcp_port: cfg.tcp_port,
             connected: false,
             peer_label: "Disconnected".to_string(),
             last_motor_cmd: [0.0; 4],
@@ -729,7 +855,7 @@ impl PX4HilBridge {
             rx_count: 0,
             listener: None,
             stream: None,
-            wsl_child: None,
+            wsl_proc: None,
             wsl_logs: Arc::new(Mutex::new(Vec::new())),
             parser: MavlinkParser::default(),
             seq: 0,
@@ -772,7 +898,7 @@ impl PX4HilBridge {
         self.stream = None;
         self.listener = None;
         self.peer_label = "Disconnected".to_string();
-        Self::kill_wsl2_px4_process(&mut self.wsl_child);
+        Self::stop_owned_wsl_px4(&mut self.wsl_proc);
     }
 
     pub fn drain_wsl_logs(&self) -> Vec<String> {
@@ -808,31 +934,24 @@ impl PX4HilBridge {
     }
 
     pub fn is_wsl_running(&mut self) -> bool {
-        if let Some(ref mut c) = self.wsl_child {
-            match c.try_wait() {
-                Ok(Some(_)) => {
-                    self.wsl_child = None;
-                    false
-                }
-                Ok(None) => true,
-                Err(_) => false,
+        if let Some(ref mut p) = self.wsl_proc {
+            if p.is_running() {
+                true
+            } else {
+                self.wsl_proc = None;
+                false
             }
         } else {
             false
         }
     }
 
+    pub fn wsl_pid(&self) -> Option<u32> {
+        self.wsl_proc.as_ref().and_then(|p| p.pid_in_wsl())
+    }
+
     pub fn stop_wsl_process(&mut self) {
-        if let Some(mut c) = self.wsl_child.take() {
-            let _ = c.kill();
-        }
-        // Clean up any detached px4 sitl process inside WSL2 (silent, zero popup window)
-        let _ = wsl_command()
-            .args(["--exec", "bash", "-lc", "pkill -9 -x px4 >/dev/null 2>&1 || true"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        Self::stop_owned_wsl_px4(&mut self.wsl_proc);
     }
 
     /// Probe WSL2 availability, networking mode (mirrored vs nat), and PX4 SITL binary path (silent, zero popup!).
@@ -1001,12 +1120,30 @@ impl PX4HilBridge {
         self.peer_label = format!("Waiting TCP :{}", self.tcp_port);
     }
 
-    /// Spawn WSL2 PX4 SITL fully asynchronously via quote-proof Base64 bash script (ZERO wsl.exe quoting bugs!).
-    pub fn spawn_wsl2_px4_process(px4_dir_wsl: &str, tcp_port: u16, spec: &AirframeSpec) -> Result<(Child, String), String> {
+    /// Spawn a strictly PID/PGID-owned WSL2 PX4 SITL instance (ZERO global `pkill`, isolated workdir, multi-instance ready).
+    pub fn spawn_owned_wsl2_px4<F>(
+        px4_dir_wsl: &str,
+        instance_id: u16,
+        spec: &AirframeSpec,
+        on_line: F,
+    ) -> Result<(OwnedWslPx4Process, String), String>
+    where
+        F: Fn(String, bool) + Send + Sync + 'static,
+    {
         let cal = spec.hover_calibration(None);
         let thr_mdl_fac = spec.thr_mdl_fac.clamp(0.0, 1.0);
         let hover_thr = cal.hover_thrust_norm.clamp(0.15, 0.85);
+        let tcp_port = 4560 + instance_id;
         let dir = px4_dir_wsl.trim();
+
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let token = format!("{}_{}_{}", std::process::id(), instance_id, stamp % 1_000_000_000);
+        let pidfile_wsl = format!("/tmp/heavenjo_px4_{token}.pid");
+        let workdir_wsl = format!("/tmp/heavenjo_px4_work_{token}");
+
         let mut rotor_env = String::new();
         for (i, r) in spec.rotors.iter().enumerate() {
             rotor_env.push_str(&format!(
@@ -1016,11 +1153,12 @@ impl PX4HilBridge {
                 r.pos_frd[0], r.pos_frd[1], r.ca_km
             ));
         }
+        // Notice: ZERO `pkill`! Launches in its own session/process group via `setsid` and records its exact PID.
         let script = format!(
-            "pkill -9 -x px4 >/dev/null 2>&1 || true\n\
-             sleep 0.25\n\
-             cd {dir} || exit 2\n\
-             if [ ! -x build/px4_sitl_default/bin/px4 ]; then echo 'PX4 binary not built yet'; exit 2; fi\n\
+            "PX4_ROOT=$(cd {dir} 2>/dev/null && pwd)\n\
+             if [ -z \"$PX4_ROOT\" ] || [ ! -x \"$PX4_ROOT/build/px4_sitl_default/bin/px4\" ]; then\n\
+               echo '[HeavenJo] PX4 binary not built yet' >&2; exit 2\n\
+             fi\n\
              NET_MODE=$(wslinfo --networking-mode 2>/dev/null | tr -d '\\r\\n' || echo nat)\n\
              if [ \"$NET_MODE\" = \"mirrored\" ]; then\n\
                SIM_HOST=127.0.0.1\n\
@@ -1028,7 +1166,12 @@ impl PX4HilBridge {
                SIM_HOST=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}')\n\
                [ -z \"$SIM_HOST\" ] && SIM_HOST=127.0.0.1\n\
              fi\n\
-             echo \"[HeavenJo] Starting PX4 SITL ({airframe}: MODE=$NET_MODE SIM_HOST=$SIM_HOST THR_MDL_FAC={thr_mdl_fac:.2} MPC_THR_HOVER={hover_thr:.4})\"\n\
+             mkdir -p \"{workdir_wsl}\"\n\
+             export PX4_ROOT\n\
+             export HEAVENJO_PIDFILE=\"{pidfile_wsl}\"\n\
+             export HEAVENJO_WORKDIR=\"{workdir_wsl}\"\n\
+             export HEAVENJO_INST=\"{instance_id}\"\n\
+             export HEAVENJO_BANNER=\"[HeavenJo] Starting PX4 SITL ({airframe} inst={instance_id} MODE=$NET_MODE SIM_HOST=$SIM_HOST THR_MDL_FAC={thr_mdl_fac:.2} MPC_THR_HOVER={hover_thr:.4})\"\n\
              export PX4_SIM_MODEL=none_iris\n\
              export PX4_SIM_HOSTNAME=\"$SIM_HOST\"\n\
              export PX4_PARAM_THR_MDL_FAC={thr_mdl_fac:.4}\n\
@@ -1037,7 +1180,7 @@ impl PX4HilBridge {
              {rotor_env}\
              export PX4_PARAM_COM_SPOOLUP_TIME=0.4\n\
              export PX4_PARAM_MPC_TKO_RAMP_T=0.3\n\
-             exec ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS\n",
+             exec setsid bash -c 'echo $$ > \"$HEAVENJO_PIDFILE\"; echo \"HEAVENJO_PX4_PID=$$\"; echo \"$HEAVENJO_BANNER (pid=$$)\"; exec \"$PX4_ROOT/build/px4_sitl_default/bin/px4\" -d \"$PX4_ROOT/build/px4_sitl_default/etc\" -s etc/init.d-posix/rcS -i \"$HEAVENJO_INST\" -w \"$HEAVENJO_WORKDIR\"'\n",
             airframe = spec.name,
             n_rot = spec.rotors.len(),
         );
@@ -1049,27 +1192,58 @@ impl PX4HilBridge {
             .stderr(Stdio::piped())
             .spawn()
         {
-            Ok(child) => Ok((
-                child,
-                format!(
-                    "WSL2 PX4 SITL launched ({}, THR_MDL_FAC={thr_mdl_fac:.2}, MPC_THR_HOVER={hover_thr:.4} -> :{tcp_port})",
-                    spec.name
-                ),
-            )),
+            Ok(mut child) => {
+                let wsl_pid = Arc::new(Mutex::new(None));
+                let cb = Arc::new(on_line);
+                if let Some(stdout) = child.stdout.take() {
+                    let pid_ref = Arc::clone(&wsl_pid);
+                    let cb_out = Arc::clone(&cb);
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                            if let Some(rest) = line.strip_prefix("HEAVENJO_PX4_PID=") {
+                                if let Ok(p) = rest.trim().parse::<u32>() {
+                                    if let Ok(mut g) = pid_ref.lock() {
+                                        *g = Some(p);
+                                    }
+                                }
+                                continue;
+                            }
+                            cb_out(line, false);
+                        }
+                    });
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    let cb_err = Arc::clone(&cb);
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                            cb_err(line, true);
+                        }
+                    });
+                }
+                let proc_handle = OwnedWslPx4Process {
+                    instance_id,
+                    token,
+                    pidfile_wsl,
+                    workdir_wsl,
+                    wsl_pid,
+                    child: Some(child),
+                };
+                Ok((
+                    proc_handle,
+                    format!(
+                        "WSL2 PX4 SITL launched ({}, inst={}, THR_MDL_FAC={thr_mdl_fac:.2}, MPC_THR_HOVER={hover_thr:.4} -> :{tcp_port})",
+                        spec.name, instance_id
+                    ),
+                ))
+            }
             Err(e) => Err(format!("Failed to launch wsl.exe: {e}")),
         }
     }
 
-    pub fn kill_wsl2_px4_process(child_opt: &mut Option<Child>) {
-        if let Some(mut c) = child_opt.take() {
-            let _ = c.kill();
+    pub fn stop_owned_wsl_px4(proc_opt: &mut Option<OwnedWslPx4Process>) {
+        if let Some(mut p) = proc_opt.take() {
+            p.stop();
         }
-        let _ = wsl_command()
-            .args(["--exec", "bash", "-lc", "pkill -9 -x px4 >/dev/null 2>&1 || true"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
     }
 
     pub fn launch_wsl2_px4_sitl(&mut self, px4_dir_wsl: &str, spec: &AirframeSpec) -> Result<String, String> {
@@ -1077,33 +1251,28 @@ impl PX4HilBridge {
         if let Ok(mut g) = self.wsl_logs.lock() {
             g.clear();
         }
-        match Self::spawn_wsl2_px4_process(px4_dir_wsl, self.tcp_port, spec) {
-            Ok((mut child, msg)) => {
-                if let Some(stdout) = child.stdout.take() {
-                    let logs = Arc::clone(&self.wsl_logs);
-                    std::thread::spawn(move || {
-                        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                            if let Ok(mut g) = logs.lock() {
-                                g.push(line);
-                            }
-                        }
-                    });
+        let logs = Arc::clone(&self.wsl_logs);
+        match Self::spawn_owned_wsl2_px4(px4_dir_wsl, self.instance_id, spec, move |line, is_err| {
+            if let Ok(mut g) = logs.lock() {
+                if is_err {
+                    g.push(format!("[stderr] {line}"));
+                } else {
+                    g.push(line);
                 }
-                if let Some(stderr) = child.stderr.take() {
-                    let logs = Arc::clone(&self.wsl_logs);
-                    std::thread::spawn(move || {
-                        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                            if let Ok(mut g) = logs.lock() {
-                                g.push(format!("[stderr] {line}"));
-                            }
-                        }
-                    });
-                }
-                self.wsl_child = Some(child);
+            }
+        }) {
+            Ok((handle, msg)) => {
+                self.wsl_proc = Some(handle);
                 Ok(msg)
             }
             Err(e) => Err(e),
         }
+    }
+}
+
+impl Drop for PX4HilBridge {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
