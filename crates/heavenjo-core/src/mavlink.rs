@@ -883,10 +883,13 @@ impl PX4HilBridge {
         (self.last_motor_cmd, self.last_armed, got_reply)
     }
 
-    pub fn launch_wsl2_px4_sitl(&mut self, px4_dir_wsl: &str) -> Result<String, String> {
+    pub fn launch_wsl2_px4_sitl(&mut self, px4_dir_wsl: &str, hover_throttle: f64) -> Result<String, String> {
         self.stop_wsl_process();
         // Use wslinfo --networking-mode (zero dummy TCP probe!) so we never poison port 4560 accept()!
+        // Match PX4's quadratic thrust model (THR_MDL_FAC=1.0) & exact airframe hover thrust (u_hover^2)
+        // so PX4 lifts off crisply without sitting on the ground waiting for slow Z-integrator windup.
         let port = self.tcp_port;
+        let hover_sq = (hover_throttle * hover_throttle).clamp(0.25, 0.80);
         let bash_cmd = format!(
             "cd {dir} && \
              if [ ! -x build/px4_sitl_default/bin/px4 ]; then echo 'PX4 binary not built yet'; exit 2; fi; \
@@ -898,13 +901,16 @@ impl PX4HilBridge {
                [ -z \"$SIM_HOST\" ] && SIM_HOST=127.0.0.1; \
              fi; \
              PX4_SIM_MODEL=none_iris PX4_SIM_HOSTNAME=\"$SIM_HOST\" \
+             PX4_PARAM_THR_MDL_FAC=1.0 PX4_PARAM_MPC_THR_HOVER={hover_sq:.3} \
              ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS",
             dir = px4_dir_wsl.trim()
         );
         match Command::new("wsl.exe").args(["--", "bash", "-lc", &bash_cmd]).spawn() {
             Ok(child) => {
                 self.wsl_child = Some(child);
-                Ok(format!("WSL2 PX4 SITL launched ({px4_dir_wsl} -> :{port})"))
+                Ok(format!(
+                    "WSL2 PX4 SITL launched (THR_MDL_FAC=1.0, MPC_THR_HOVER={hover_sq:.3} -> :{port})"
+                ))
             }
             Err(e) => Err(format!("Failed to launch wsl.exe: {e}")),
         }

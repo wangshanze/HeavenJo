@@ -1131,7 +1131,7 @@ impl HeavenJoApp {
                                 self.status_msg = lang.t("已停止 WSL2 PX4 SITL 进程", "Stopped WSL2 PX4 SITL").to_string();
                             }
                         } else if flat_button(ui, lang.t("启动 WSL2 PX4", "Launch PX4"), true).clicked() {
-                            match self.hil_bridge.launch_wsl2_px4_sitl(&self.wsl_path) {
+                            match self.hil_bridge.launch_wsl2_px4_sitl(&self.wsl_path, self.spec.hover_throttle()) {
                                 Ok(msg) | Err(msg) => self.status_msg = msg,
                             }
                         }
