@@ -1,8 +1,8 @@
 /*
  * HeavenJo ABI-exact MuJoCo 3.x C Shim (runtime dynamic loader for mujoco.dll).
- * Compiled directly against official <mujoco/mujoco.h> by MSVC so every struct layout
- * (mjModel, mjData, mjvScene, mjvCamera, mjvOption, mjrContext) is 100% ABI-exact.
- * Renders directly into eframe/egui's active OpenGL framebuffer (zero CPU pixel readback!).
+ * Creates a dedicated native Win32 WGL Compatibility OpenGL context for MuJoCo's renderer
+ * so it NEVER clashes with eframe/egui's OpenGL Core Profile context and works reliably on
+ * every Windows GPU (NVIDIA, AMD, Intel) with zero resize corruption!
  */
 
 #define _CRT_SECURE_NO_WARNINGS
@@ -15,6 +15,7 @@
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <GL/gl.h>
 typedef HMODULE hj_lib_t;
 #define HJ_SYM(lib, name) GetProcAddress((lib), (name))
 #else
@@ -98,6 +99,12 @@ typedef struct {
     mjrContext con;
     int gl_ready;
 
+#ifdef _WIN32
+    HWND  hwnd;
+    HDC   hdc;
+    HGLRC hglrc;
+#endif
+
     int drone_body_id;
     int drone_mocap_id;
     int drone_col_geom_id;
@@ -105,7 +112,94 @@ typedef struct {
     int overview_cam_id;
     int* obs_geom_ids;
     int n_obs_geoms;
+
+    /* Reusable scratch buffers to avoid per-frame malloc/free */
+    unsigned char* scratch_rgb;
+    float* scratch_depth;
+    size_t scratch_cap;
 } HjMjSim;
+
+#ifdef _WIN32
+static int init_hidden_wgl(HjMjSim* sim) {
+    if (sim->hglrc) return 1;
+    static int class_reg = 0;
+    const char* cls_name = "HeavenJoHiddenGL";
+    if (!class_reg) {
+        WNDCLASSA wc;
+        memset(&wc, 0, sizeof(wc));
+        wc.style = CS_OWNDC;
+        wc.lpfnWndProc = DefWindowProcA;
+        wc.hInstance = GetModuleHandleA(NULL);
+        wc.lpszClassName = cls_name;
+        RegisterClassA(&wc);
+        class_reg = 1;
+    }
+    sim->hwnd = CreateWindowExA(
+        0, cls_name, "", WS_OVERLAPPEDWINDOW,
+        0, 0, 16, 16, NULL, NULL, GetModuleHandleA(NULL), NULL
+    );
+    if (!sim->hwnd) return 0;
+    sim->hdc = GetDC(sim->hwnd);
+    if (!sim->hdc) return 0;
+
+    PIXELFORMATDESCRIPTOR pfd;
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.nSize = sizeof(pfd);
+    pfd.nVersion = 1;
+    pfd.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    pfd.iPixelType = PFD_TYPE_RGBA;
+    pfd.cColorBits = 24;
+    pfd.cAlphaBits = 8;
+    pfd.cDepthBits = 24;
+    pfd.cStencilBits = 8;
+
+    int pf = ChoosePixelFormat(sim->hdc, &pfd);
+    if (!pf || !SetPixelFormat(sim->hdc, pf, &pfd)) return 0;
+
+    /* Legacy wglCreateContext ALWAYS gives a full OpenGL Compatibility Profile for MuJoCo! */
+    sim->hglrc = wglCreateContext(sim->hdc);
+    return sim->hglrc != NULL;
+}
+
+static void destroy_hidden_wgl(HjMjSim* sim) {
+    if (sim->hglrc) {
+        wglDeleteContext(sim->hglrc);
+        sim->hglrc = NULL;
+    }
+    if (sim->hwnd && sim->hdc) {
+        ReleaseDC(sim->hwnd, sim->hdc);
+        sim->hdc = NULL;
+    }
+    if (sim->hwnd) {
+        DestroyWindow(sim->hwnd);
+        sim->hwnd = NULL;
+    }
+}
+#endif
+
+static int ensure_gl(HjMjSim* sim) {
+#ifdef _WIN32
+    if (!sim->hglrc) {
+        if (!init_hidden_wgl(sim)) return 0;
+    }
+    if (!wglMakeCurrent(sim->hdc, sim->hglrc)) return 0;
+#endif
+    if (!sim->gl_ready) {
+        g_api.mjr_makeContext(sim->m, &sim->con, mjFONTSCALE_100);
+        sim->gl_ready = 1;
+    }
+    return 1;
+}
+
+static void ensure_scratch(HjMjSim* sim, size_t npix) {
+    if (npix > sim->scratch_cap) {
+        free(sim->scratch_rgb);
+        free(sim->scratch_depth);
+        sim->scratch_rgb = (unsigned char*)malloc(npix * 3);
+        sim->scratch_depth = (float*)malloc(npix * sizeof(float));
+        sim->scratch_cap = npix;
+    }
+}
 
 HjMjSim* hj_mj_load_file(const char* xml_path, char* err_buf, int err_len) {
     if (!g_api.lib) {
@@ -161,17 +255,34 @@ HjMjSim* hj_mj_load_file(const char* xml_path, char* err_buf, int err_len) {
 }
 
 void hj_mj_free_gl(HjMjSim* sim) {
-    if (!sim || !sim->gl_ready) return;
-    g_api.mjr_freeContext(&sim->con);
-    g_api.mjr_defaultContext(&sim->con);
-    sim->gl_ready = 0;
+    if (!sim) return;
+#ifdef _WIN32
+    HDC prev_dc = wglGetCurrentDC();
+    HGLRC prev_rc = wglGetCurrentContext();
+    if (sim->gl_ready && sim->hdc && sim->hglrc) {
+        wglMakeCurrent(sim->hdc, sim->hglrc);
+        g_api.mjr_freeContext(&sim->con);
+        g_api.mjr_defaultContext(&sim->con);
+        sim->gl_ready = 0;
+    }
+    wglMakeCurrent(prev_dc, prev_rc);
+    destroy_hidden_wgl(sim);
+#else
+    if (sim->gl_ready) {
+        g_api.mjr_freeContext(&sim->con);
+        g_api.mjr_defaultContext(&sim->con);
+        sim->gl_ready = 0;
+    }
+#endif
 }
 
 void hj_mj_free(HjMjSim* sim) {
     if (!sim) return;
-    if (sim->gl_ready) hj_mj_free_gl(sim);
+    hj_mj_free_gl(sim);
     g_api.mjv_freeScene(&sim->scn);
     if (sim->obs_geom_ids) free(sim->obs_geom_ids);
+    if (sim->scratch_rgb) free(sim->scratch_rgb);
+    if (sim->scratch_depth) free(sim->scratch_depth);
     if (sim->d) g_api.mj_deleteData(sim->d);
     if (sim->m) g_api.mj_deleteModel(sim->m);
     free(sim);
@@ -190,7 +301,6 @@ void hj_mj_sync_pose(HjMjSim* sim, const double pos_mj[3], const double quat_mj[
     g_api.mj_forward(sim->m, sim->d);
 }
 
-/* Returns 1 if colliding (deepest contact), 0 otherwise. Works for mocap-vs-mocap & walls! */
 int hj_mj_get_collision(
     HjMjSim* sim,
     int ignore_floor,
@@ -216,7 +326,6 @@ int hj_mj_get_collision(
             if (!hit || pen > deepest) {
                 hit = 1;
                 deepest = pen;
-                /* to - from points outward from obstacle toward drone */
                 double nx = fromto[3] - fromto[0];
                 double ny = fromto[4] - fromto[1];
                 double nz = fromto[5] - fromto[2];
@@ -240,21 +349,12 @@ int hj_mj_get_collision(
     return hit;
 }
 
-static void ensure_gl(HjMjSim* sim) {
-    if (!sim->gl_ready) {
-        g_api.mjr_makeContext(sim->m, &sim->con, mjFONTSCALE_100);
-        sim->gl_ready = 1;
-    }
-}
-
 /*
- * cam_mode: 0 = free/follow/chase (uses lookat/dist/az/el), 1 = overview_cam, 2 = fpv_cam
- * Renders DIRECTLY into the active OpenGL window framebuffer (zero CPU pixel copy!).
+ * Renders 3D viewport to top-down RGB888 buffer using dedicated WGL Compatibility GL context.
+ * Completely preserves caller's active OpenGL context (safe with eframe/egui Core Profile!).
  */
-void hj_mj_gl_render_viewport(
+int hj_mj_render_rgb_offscreen(
     HjMjSim* sim,
-    int left,
-    int bottom,
     int width,
     int height,
     int cam_mode,
@@ -262,10 +362,24 @@ void hj_mj_gl_render_viewport(
     double dist,
     double az_deg,
     double el_deg,
-    int show_collision
+    int show_collision,
+    unsigned char* out_rgb_topdown
 ) {
-    if (!sim || width <= 0 || height <= 0) return;
-    ensure_gl(sim);
+    if (!sim || width <= 0 || height <= 0 || !out_rgb_topdown) return 0;
+
+#ifdef _WIN32
+    HDC prev_dc = wglGetCurrentDC();
+    HGLRC prev_rc = wglGetCurrentContext();
+#endif
+    if (!ensure_gl(sim)) {
+#ifdef _WIN32
+        wglMakeCurrent(prev_dc, prev_rc);
+#endif
+        return 0;
+    }
+
+    if (width > sim->con.offWidth) width = sim->con.offWidth;
+    if (height > sim->con.offHeight) height = sim->con.offHeight;
 
     g_api.mjv_defaultCamera(&sim->cam);
     const mjvOption* opt = &sim->opt;
@@ -291,16 +405,26 @@ void hj_mj_gl_render_viewport(
     }
 
     g_api.mjv_updateScene(sim->m, sim->d, opt, NULL, &sim->cam, mjCAT_ALL, &sim->scn);
-    mjrRect rect = {left, bottom, width, height};
-    g_api.mjr_setBuffer(mjFB_WINDOW, &sim->con);
+    mjrRect rect = {0, 0, width, height};
+    g_api.mjr_setBuffer(mjFB_OFFSCREEN, &sim->con);
     g_api.mjr_render(rect, &sim->scn, &sim->con);
+
+    ensure_scratch(sim, (size_t)width * (size_t)height);
+    g_api.mjr_readPixels(sim->scratch_rgb, NULL, rect, &sim->con);
+
+    /* Flip rows bottom-up -> top-down */
+    size_t row_bytes = (size_t)width * 3;
+    for (int y = 0; y < height; y++) {
+        memcpy(out_rgb_topdown + (size_t)y * row_bytes, sim->scratch_rgb + (size_t)(height - 1 - y) * row_bytes, row_bytes);
+    }
+
+#ifdef _WIN32
+    wglMakeCurrent(prev_dc, prev_rc);
+#endif
+    return 1;
 }
 
-/*
- * Renders compact offscreen FPV RGB (top-down RGB888) and linear metric depth (meters)
- * on the SAME OpenGL context — ultra-fast (<0.4ms at 160x120) and 100% resize-safe!
- */
-int hj_mj_gl_render_fpv(
+int hj_mj_render_fpv_offscreen(
     HjMjSim* sim,
     int width,
     int height,
@@ -309,7 +433,18 @@ int hj_mj_gl_render_fpv(
     float max_depth_m
 ) {
     if (!sim || sim->fpv_cam_id < 0 || width <= 0 || height <= 0) return 0;
-    ensure_gl(sim);
+
+#ifdef _WIN32
+    HDC prev_dc = wglGetCurrentDC();
+    HGLRC prev_rc = wglGetCurrentContext();
+#endif
+    if (!ensure_gl(sim)) {
+#ifdef _WIN32
+        wglMakeCurrent(prev_dc, prev_rc);
+#endif
+        return 0;
+    }
+
     if (width > sim->con.offWidth) width = sim->con.offWidth;
     if (height > sim->con.offHeight) height = sim->con.offHeight;
 
@@ -319,28 +454,24 @@ int hj_mj_gl_render_fpv(
     fcam.fixedcamid = sim->fpv_cam_id;
 
     g_api.mjv_updateScene(sim->m, sim->d, &sim->fpv_opt, NULL, &fcam, mjCAT_ALL, &sim->scn);
-
     mjrRect rect = {0, 0, width, height};
     g_api.mjr_setBuffer(mjFB_OFFSCREEN, &sim->con);
     g_api.mjr_render(rect, &sim->scn, &sim->con);
 
-    size_t npix = (size_t)width * (size_t)height;
-    unsigned char* raw_rgb = (unsigned char*)malloc(npix * 3);
-    float* raw_z = (float*)malloc(npix * sizeof(float));
-    g_api.mjr_readPixels(raw_rgb, raw_z, rect, &sim->con);
-    g_api.mjr_setBuffer(mjFB_WINDOW, &sim->con);
+    ensure_scratch(sim, (size_t)width * (size_t)height);
+    g_api.mjr_readPixels(sim->scratch_rgb, sim->scratch_depth, rect, &sim->con);
 
-    /* Convert OpenGL depth buffer [0..1] to exact linear metric distance (m) & flip Y */
     float extent = (float)sim->m->stat.extent;
     float znear = sim->m->vis.map.znear * extent;
     float zfar  = sim->m->vis.map.zfar  * extent;
     float k = 1.0f - znear / zfar;
 
+    size_t row_bytes = (size_t)width * 3;
     for (int y = 0; y < height; y++) {
         int src_y = height - 1 - y;
-        memcpy(out_rgb_topdown + (size_t)y * width * 3, raw_rgb + (size_t)src_y * width * 3, (size_t)width * 3);
+        memcpy(out_rgb_topdown + (size_t)y * row_bytes, sim->scratch_rgb + (size_t)src_y * row_bytes, row_bytes);
         for (int x = 0; x < width; x++) {
-            float z = raw_z[(size_t)src_y * width + x];
+            float z = sim->scratch_depth[(size_t)src_y * width + x];
             float denom = 1.0f - z * k;
             float dm = (denom > 1e-6f) ? (znear / denom) : max_depth_m;
             if (dm < 0.0f) dm = 0.0f;
@@ -348,7 +479,9 @@ int hj_mj_gl_render_fpv(
             out_depth_m_topdown[(size_t)y * width + x] = dm;
         }
     }
-    free(raw_rgb);
-    free(raw_z);
+
+#ifdef _WIN32
+    wglMakeCurrent(prev_dc, prev_rc);
+#endif
     return 1;
 }

@@ -91,8 +91,8 @@ struct HeavenJoApp {
     chase_lookat: [f64; 3],
     chase_yaw: f64,
 
-    // FPV RGB + Depth textures (shared back from GL callback)
-    fpv_mailbox: Arc<Mutex<Option<(Vec<u8>, Vec<f32>)>>>,
+    // GPU textures (updated cleanly from dedicated WGL Compatibility context!)
+    vp_tex: Option<TextureHandle>,
     fpv_tex: Option<TextureHandle>,
     depth_tex: Option<TextureHandle>,
     last_vision_t: Instant,
@@ -163,7 +163,7 @@ impl HeavenJoApp {
             cam_el: -22.0,
             chase_lookat: [init_mj[0], init_mj[1], init_mj[2] + 0.18],
             chase_yaw: 0.0,
-            fpv_mailbox: Arc::new(Mutex::new(None)),
+            vp_tex: None,
             fpv_tex: None,
             depth_tex: None,
             last_vision_t: now,
@@ -554,18 +554,23 @@ impl eframe::App for HeavenJoApp {
             self.rpy_buf[2].push_back(rpy[2].to_degrees());
         }
 
-        // Consume any freshly captured FPV RGB/Depth from the GPU callback
-        if let Ok(mut mb) = self.fpv_mailbox.lock() {
-            if let Some((rgb, dep)) = mb.take() {
-                let img_rgb = rgb_to_color_image(&rgb, 160, 120);
-                let img_dep = depth_to_color_image(&dep, 160, 120, 0.3, 10.0);
-                match &mut self.fpv_tex {
-                    Some(tex) => tex.set(img_rgb, TextureOptions::LINEAR),
-                    None => self.fpv_tex = Some(ctx.load_texture("fpv_rgb", img_rgb, TextureOptions::LINEAR)),
-                }
-                match &mut self.depth_tex {
-                    Some(tex) => tex.set(img_dep, TextureOptions::LINEAR),
-                    None => self.depth_tex = Some(ctx.load_texture("fpv_dep", img_dep, TextureOptions::LINEAR)),
+        // Update 12 Hz FPV RGB + Metric Depth thumbnails cleanly from MuJoCo WGL context
+        if self.show_right_panel && self.show_vision && now.duration_since(self.last_vision_t).as_secs_f64() >= 0.08 {
+            self.last_vision_t = now;
+            if let Ok(mut guard) = self.mj.lock() {
+                if let Some(ref mut sim) = *guard {
+                    if let Some((rgb, dep)) = sim.render_fpv_rgb_depth(160, 120, 10.0) {
+                        let img_rgb = rgb_to_color_image(&rgb, 160, 120);
+                        let img_dep = depth_to_color_image(&dep, 160, 120, 0.3, 10.0);
+                        match &mut self.fpv_tex {
+                            Some(tex) => tex.set(img_rgb, TextureOptions::LINEAR),
+                            None => self.fpv_tex = Some(ctx.load_texture("fpv_rgb", img_rgb, TextureOptions::LINEAR)),
+                        }
+                        match &mut self.depth_tex {
+                            Some(tex) => tex.set(img_dep, TextureOptions::LINEAR),
+                            None => self.depth_tex = Some(ctx.load_texture("fpv_dep", img_dep, TextureOptions::LINEAR)),
+                        }
+                    }
                 }
             }
         }
@@ -1031,53 +1036,38 @@ impl eframe::App for HeavenJoApp {
                 }
             }
 
-            // Schedule zero-copy MuJoCo native OpenGL render callback directly onto GPU framebuffer!
-            let want_fpv = self.show_right_panel
-                && self.show_vision
-                && now.duration_since(self.last_vision_t).as_secs_f64() >= 0.08;
-            if want_fpv {
-                self.last_vision_t = now;
-            }
-            let mj_arc = Arc::clone(&self.mj);
-            let fpv_mb = Arc::clone(&self.fpv_mailbox);
+            // Render aspect-matched 3D viewport via MuJoCo's dedicated WGL Compatibility context & upload to GPU texture!
             let (cam_int, lookat, dist, az, el) = match self.cam_mode {
                 CameraMode::Overview => (1, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
                 CameraMode::Fpv => (2, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
                 CameraMode::Chase => (0, self.chase_lookat, 2.6, self.chase_yaw, -18.0),
                 CameraMode::Follow | CameraMode::Orbit => (0, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
             };
-            let show_col = self.show_collision;
+            let vw_raw = vp_rect.width().max(240.0) as f64;
+            let vh_raw = vp_rect.height().max(180.0) as f64;
+            let scale = (960.0 / vw_raw).min(640.0 / vh_raw).min(1.0);
+            let rw = (((vw_raw * scale) as usize) / 8 * 8).max(256);
+            let rh = (((vh_raw * scale) as usize) / 8 * 8).max(192);
 
-            let callback = egui::PaintCallback {
-                rect: vp_rect,
-                callback: Arc::new(egui_glow::CallbackFn::new(move |info, _painter| {
-                    let vp = info.viewport_in_pixels();
-                    if let Ok(mut guard) = mj_arc.lock() {
-                        if let Some(ref mut sim) = *guard {
-                            sim.gl_render_viewport(
-                                vp.left_px,
-                                vp.from_bottom_px,
-                                vp.width_px,
-                                vp.height_px,
-                                cam_int,
-                                lookat,
-                                dist,
-                                az,
-                                el,
-                                show_col,
-                            );
-                            if want_fpv {
-                                if let Some(pair) = sim.gl_render_fpv(160, 120, 10.0) {
-                                    if let Ok(mut mb) = fpv_mb.lock() {
-                                        *mb = Some(pair);
-                                    }
-                                }
-                            }
+            if let Ok(mut guard) = self.mj.lock() {
+                if let Some(ref mut sim) = *guard {
+                    if let Some(rgb) = sim.render_viewport_rgb(rw, rh, cam_int, lookat, dist, az, el, self.show_collision) {
+                        let cimg = rgb_to_color_image(&rgb, rw, rh);
+                        match &mut self.vp_tex {
+                            Some(tex) => tex.set(cimg, TextureOptions::LINEAR),
+                            None => self.vp_tex = Some(ctx.load_texture("vp_main", cimg, TextureOptions::LINEAR)),
                         }
                     }
-                })),
-            };
-            ui.painter().add(callback);
+                }
+            }
+            if let Some(ref tex) = self.vp_tex {
+                ui.painter().image(
+                    tex.id(),
+                    vp_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
 
             // Translucent Aerospace HUD Overlay (top-left of 3D stage)
             let st = self.quad.state;

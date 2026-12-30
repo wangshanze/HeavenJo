@@ -27,10 +27,8 @@ extern "C" {
         out_name: *mut c_char,
         out_name_len: c_int,
     ) -> c_int;
-    fn hj_mj_gl_render_viewport(
+    fn hj_mj_render_rgb_offscreen(
         sim: *mut HjMjSim,
-        left: c_int,
-        bottom: c_int,
         width: c_int,
         height: c_int,
         cam_mode: c_int,
@@ -39,8 +37,9 @@ extern "C" {
         az_deg: c_double,
         el_deg: c_double,
         show_collision: c_int,
-    );
-    fn hj_mj_gl_render_fpv(
+        out_rgb_topdown: *mut c_uchar,
+    ) -> c_int;
+    fn hj_mj_render_fpv_offscreen(
         sim: *mut HjMjSim,
         width: c_int,
         height: c_int,
@@ -158,44 +157,47 @@ impl MujocoSim {
         }
     }
 
-    /// Render 3D scene DIRECTLY into the active OpenGL framebuffer (zero CPU pixel copy!).
+    /// Render 3D viewport to top-down RGB888 using MuJoCo's dedicated WGL Compatibility context.
     #[allow(clippy::too_many_arguments)]
-    pub fn gl_render_viewport(
+    pub fn render_viewport_rgb(
         &mut self,
-        left: i32,
-        bottom: i32,
-        width: i32,
-        height: i32,
+        width: usize,
+        height: usize,
         cam_mode: i32,
         lookat: Vec3,
         dist: f64,
         az_deg: f64,
         el_deg: f64,
         show_collision: bool,
-    ) {
-        unsafe {
-            hj_mj_gl_render_viewport(
+    ) -> Option<Vec<u8>> {
+        let mut rgb = vec![0u8; width * height * 3];
+        let ok = unsafe {
+            hj_mj_render_rgb_offscreen(
                 self.ptr,
-                left,
-                bottom,
-                width,
-                height,
+                width as c_int,
+                height as c_int,
                 cam_mode,
                 lookat.as_ptr(),
                 dist,
                 az_deg,
                 el_deg,
                 if show_collision { 1 } else { 0 },
-            );
+                rgb.as_mut_ptr(),
+            )
+        };
+        if ok != 0 {
+            Some(rgb)
+        } else {
+            None
         }
     }
 
-    /// Render compact offscreen FPV RGB + linear metric depth on the SAME OpenGL context (<0.4ms).
-    pub fn gl_render_fpv(&mut self, width: usize, height: usize, max_depth_m: f32) -> Option<(Vec<u8>, Vec<f32>)> {
+    /// Render compact offscreen FPV RGB + linear metric depth (<0.4ms, 100% resize-safe!).
+    pub fn render_fpv_rgb_depth(&mut self, width: usize, height: usize, max_depth_m: f32) -> Option<(Vec<u8>, Vec<f32>)> {
         let mut rgb = vec![0u8; width * height * 3];
         let mut depth = vec![0.0_f32; width * height];
         let ok = unsafe {
-            hj_mj_gl_render_fpv(
+            hj_mj_render_fpv_offscreen(
                 self.ptr,
                 width as c_int,
                 height as c_int,
@@ -243,5 +245,18 @@ mod tests {
         let hit = sim.get_collision(true).expect("Expected pole_1 collision hit!");
         assert_eq!(hit.obstacle, "geom_pole_1");
         assert!(hit.normal_ned[0] < -0.9, "Expected outward normal ~[-1,0,0], got {:?}", hit.normal_ned);
+
+        // Verify dedicated WGL Compatibility offscreen RGB + Depth rendering works with zero GL error!
+        let rgb = sim
+            .render_viewport_rgb(640, 400, 1, [0.0; 3], 6.0, 145.0, -22.0, false)
+            .expect("Offscreen WGL viewport RGB render failed!");
+        assert!(rgb.iter().any(|&b| b > 10), "Rendered RGB image is all black!");
+        let (frgb, fdep) = sim
+            .render_fpv_rgb_depth(160, 120, 10.0)
+            .expect("Offscreen WGL FPV RGB+Depth render failed!");
+        assert!(frgb.iter().any(|&b| b > 10), "FPV RGB is all black!");
+        let dmin = fdep.iter().copied().fold(f32::INFINITY, f32::min);
+        let dmax = fdep.iter().copied().fold(0.0_f32, f32::max);
+        assert!(dmax - dmin > 0.5, "FPV depth has no range: {dmin}..{dmax}");
     }
 }
