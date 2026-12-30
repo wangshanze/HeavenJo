@@ -95,9 +95,9 @@ env.close()
 
 - [x] **M0**: Repository scaffold & official PX4 parameter provenance
 - [x] **M1**: Official PX4-aligned core (`frames`, `quad_6dof`, `soft_px4`, `thrust_mapper`), 2 PX4 airframes (`x500`, `iris`), 2 demo scenes, MuJoCo backend & `HeavenJoEnv`
-- [ ] **M2**: Built-in MAVLink UDP 14540 virtual PX4 server + `pymavlink` universal client + lightweight WSL2 PX4 SITL TCP 4560 lockstep bridge
-- [ ] **M3**: PySide6 desktop GUI (`HeavenJo.exe`) with 3D viewport, FPV/Depth, telemetry plots, and one-click WSL2 SITL button
-- [ ] **M4**: USB PX4 HITL, RealSense D435i real-flight module, automated SITL calibration button, and Diff-VLC / JEPA adapters
+- [x] **M2**: Built-in MAVLink UDP 14540 virtual PX4 server + `pymavlink` universal client + lightweight WSL2 PX4 SITL TCP 4560 lockstep bridge
+- [x] **M3**: PySide6 desktop GUI (`HeavenJo.exe`) with 3D viewport, FPV/Depth, telemetry plots, recording, and one-click WSL2 SITL button
+- [ ] **M4**: USB PX4 HITL field tests, RealSense D435i real-flight module, automated SITL calibration button, and Diff-VLC / JEPA adapters
 
 ---
 

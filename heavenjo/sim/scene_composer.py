@@ -9,13 +9,14 @@ Supports two seamless workflows:
 
 from __future__ import annotations
 
+import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Dict, Optional, Tuple, Union
 
 import mujoco
 
-PACKAGE_ROOT = Path(__file__).resolve().parents[2]
+PACKAGE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
 ASSETS_ROOT = PACKAGE_ROOT / "assets"
 
 BUILTIN_SCENES: Dict[str, Path] = {
