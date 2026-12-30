@@ -2,7 +2,7 @@
 
 use crate::airframes::AirframeSpec;
 use crate::frames::{
-    euler_to_quat, mat3_mul_v3, mat3_t_mul_v3, normalize_quat, quat_to_euler, quat_to_rotmat,
+    mat3_mul_v3, mat3_t_mul_v3, normalize_quat, quat_to_euler, quat_to_rotmat,
     v3_cross, v3_dot, v3_norm, Quat, Vec3, GRAVITY,
 };
 
@@ -215,30 +215,84 @@ impl Quad6DoF {
     }
 
     #[inline]
+    fn ground_contact_forces(
+        &self,
+        pos_z: f64,
+        vel: Vec3,
+        quat: Quat,
+        omega: Vec3,
+        armed: bool,
+        crashed: bool,
+    ) -> (Vec3, Vec3, bool) {
+        // Compliant critically-damped landing-gear contact model:
+        //   wn = 55 rad/s (fn ~ 8.75 Hz, RK4-stable at 250 Hz), zeta = 1.0 (no bounce)
+        //   static equilibrium deflection delta_eq = g / wn^2 (~3.24 mm)
+        //   engagement plane z_contact = ground_pd - delta_eq -> static rest is EXACTLY ground_pd!
+        // Peak touchdown deceleration at 0.7 m/s is ~7.8g (well inside PX4 16g IMU range, zero clipping).
+        const WN: f64 = 55.0;
+        const ZETA: f64 = 1.0;
+        let k_acc = WN * WN;
+        let c_acc = 2.0 * ZETA * WN;
+        let delta_eq = GRAVITY / k_acc;
+        let ground_pd = -self.spec.landing_gear_height;
+        let z_contact = ground_pd - delta_eq;
+
+        let delta = pos_z - z_contact;
+        if delta <= 0.0 {
+            return ([0.0; 3], [0.0; 3], false);
+        }
+
+        // Unilateral normal specific force (upward -> -Z in NED)
+        let a_n_up = (k_acc * delta + c_acc * vel[2]).max(0.0);
+        if a_n_up <= 0.0 {
+            return ([0.0; 3], [0.0; 3], false);
+        }
+
+        // Weight-proportional horizontal friction & rotational skid damping
+        let contact_scale = (a_n_up / GRAVITY).clamp(0.15, 2.5);
+        let c_xy = 14.0 * contact_scale;
+        let acc_ground_ned = [-c_xy * vel[0], -c_xy * vel[1], -a_n_up];
+
+        let c_w = 18.0 * contact_scale;
+        let mut alpha_ground = [-c_w * omega[0], -c_w * omega[1], -c_w * omega[2]];
+        if !crashed && !armed {
+            let [r_g, p_g, _] = quat_to_euler(quat);
+            let k_skid = 80.0 * contact_scale;
+            alpha_ground[0] -= k_skid * r_g;
+            alpha_ground[1] -= k_skid * p_g;
+        }
+        (acc_ground_ned, alpha_ground, true)
+    }
+
+    #[inline]
     fn derivatives(
         &self,
+        pos: Vec3,
         vel: Vec3,
         quat: Quat,
         omega: Vec3,
         mw: [f64; 4],
         mw_cmd: [f64; 4],
+        armed: bool,
+        crashed: bool,
     ) -> (Vec3, Vec3, Quat, Vec3, [f64; 4]) {
         let qn = normalize_quat(quat);
         let r = quat_to_rotmat(qn);
         let (f_frd, t_frd) = self.compute_forces_and_torques_frd(vel, qn, omega, mw);
         let f_ned = mat3_mul_v3(&r, f_frd);
+        let (acc_g, alpha_g, _) = self.ground_contact_forces(pos[2], vel, qn, omega, armed, crashed);
         let acc = [
-            f_ned[0] * self.mass_inv,
-            f_ned[1] * self.mass_inv,
-            f_ned[2] * self.mass_inv + GRAVITY,
+            f_ned[0] * self.mass_inv + acc_g[0],
+            f_ned[1] * self.mass_inv + acc_g[1],
+            f_ned[2] * self.mass_inv + GRAVITY + acc_g[2],
         ];
 
         let [ix, iy, iz] = self.spec.inertia_diag;
         let [ox, oy, oz] = omega;
         let alpha = [
-            (t_frd[0] - (oy * iz * oz - oz * iy * oy)) * self.inertia_inv[0],
-            (t_frd[1] - (oz * ix * ox - ox * iz * oz)) * self.inertia_inv[1],
-            (t_frd[2] - (ox * iy * oy - oy * ix * ox)) * self.inertia_inv[2],
+            (t_frd[0] - (oy * iz * oz - oz * iy * oy)) * self.inertia_inv[0] + alpha_g[0],
+            (t_frd[1] - (oz * ix * ox - ox * iz * oz)) * self.inertia_inv[1] + alpha_g[1],
+            (t_frd[2] - (ox * iy * oy - oy * ix * ox)) * self.inertia_inv[2] + alpha_g[2],
         ];
 
         let [qw, qx, qy, qz] = qn;
@@ -268,25 +322,28 @@ impl Quad6DoF {
         let s = self.state;
         let m_cmd = self.motor_cmd_to_target_omega(motor_cmd, s.armed);
 
-        let (k1p, k1v, k1q, k1w, k1m) = self.derivatives(s.vel_ned, s.quat_frd_to_ned, s.omega_frd, s.motor_omega, m_cmd);
+        let (k1p, k1v, k1q, k1w, k1m) = self.derivatives(s.pos_ned, s.vel_ned, s.quat_frd_to_ned, s.omega_frd, s.motor_omega, m_cmd, s.armed, s.crashed);
 
+        let p2 = [s.pos_ned[0] + 0.5 * dt * k1p[0], s.pos_ned[1] + 0.5 * dt * k1p[1], s.pos_ned[2] + 0.5 * dt * k1p[2]];
         let v2 = [s.vel_ned[0] + 0.5 * dt * k1v[0], s.vel_ned[1] + 0.5 * dt * k1v[1], s.vel_ned[2] + 0.5 * dt * k1v[2]];
         let q2 = [s.quat_frd_to_ned[0] + 0.5 * dt * k1q[0], s.quat_frd_to_ned[1] + 0.5 * dt * k1q[1], s.quat_frd_to_ned[2] + 0.5 * dt * k1q[2], s.quat_frd_to_ned[3] + 0.5 * dt * k1q[3]];
         let w2 = [s.omega_frd[0] + 0.5 * dt * k1w[0], s.omega_frd[1] + 0.5 * dt * k1w[1], s.omega_frd[2] + 0.5 * dt * k1w[2]];
         let m2 = [(s.motor_omega[0] + 0.5 * dt * k1m[0]).max(0.0), (s.motor_omega[1] + 0.5 * dt * k1m[1]).max(0.0), (s.motor_omega[2] + 0.5 * dt * k1m[2]).max(0.0), (s.motor_omega[3] + 0.5 * dt * k1m[3]).max(0.0)];
-        let (k2p, k2v, k2q, k2w, k2m) = self.derivatives(v2, q2, w2, m2, m_cmd);
+        let (k2p, k2v, k2q, k2w, k2m) = self.derivatives(p2, v2, q2, w2, m2, m_cmd, s.armed, s.crashed);
 
+        let p3 = [s.pos_ned[0] + 0.5 * dt * k2p[0], s.pos_ned[1] + 0.5 * dt * k2p[1], s.pos_ned[2] + 0.5 * dt * k2p[2]];
         let v3 = [s.vel_ned[0] + 0.5 * dt * k2v[0], s.vel_ned[1] + 0.5 * dt * k2v[1], s.vel_ned[2] + 0.5 * dt * k2v[2]];
         let q3 = [s.quat_frd_to_ned[0] + 0.5 * dt * k2q[0], s.quat_frd_to_ned[1] + 0.5 * dt * k2q[1], s.quat_frd_to_ned[2] + 0.5 * dt * k2q[2], s.quat_frd_to_ned[3] + 0.5 * dt * k2q[3]];
         let w3 = [s.omega_frd[0] + 0.5 * dt * k2w[0], s.omega_frd[1] + 0.5 * dt * k2w[1], s.omega_frd[2] + 0.5 * dt * k2w[2]];
         let m3 = [(s.motor_omega[0] + 0.5 * dt * k2m[0]).max(0.0), (s.motor_omega[1] + 0.5 * dt * k2m[1]).max(0.0), (s.motor_omega[2] + 0.5 * dt * k2m[2]).max(0.0), (s.motor_omega[3] + 0.5 * dt * k2m[3]).max(0.0)];
-        let (k3p, k3v, k3q, k3w, k3m) = self.derivatives(v3, q3, w3, m3, m_cmd);
+        let (k3p, k3v, k3q, k3w, k3m) = self.derivatives(p3, v3, q3, w3, m3, m_cmd, s.armed, s.crashed);
 
+        let p4 = [s.pos_ned[0] + dt * k3p[0], s.pos_ned[1] + dt * k3p[1], s.pos_ned[2] + dt * k3p[2]];
         let v4 = [s.vel_ned[0] + dt * k3v[0], s.vel_ned[1] + dt * k3v[1], s.vel_ned[2] + dt * k3v[2]];
         let q4 = [s.quat_frd_to_ned[0] + dt * k3q[0], s.quat_frd_to_ned[1] + dt * k3q[1], s.quat_frd_to_ned[2] + dt * k3q[2], s.quat_frd_to_ned[3] + dt * k3q[3]];
         let w4 = [s.omega_frd[0] + dt * k3w[0], s.omega_frd[1] + dt * k3w[1], s.omega_frd[2] + dt * k3w[2]];
         let m4 = [(s.motor_omega[0] + dt * k3m[0]).max(0.0), (s.motor_omega[1] + dt * k3m[1]).max(0.0), (s.motor_omega[2] + dt * k3m[2]).max(0.0), (s.motor_omega[3] + dt * k3m[3]).max(0.0)];
-        let (k4p, k4v, k4q, k4w, k4m) = self.derivatives(v4, q4, w4, m4, m_cmd);
+        let (k4p, k4v, k4q, k4w, k4m) = self.derivatives(p4, v4, q4, w4, m4, m_cmd, s.armed, s.crashed);
 
         let c6 = dt / 6.0;
         let mut p_new = [
@@ -299,13 +356,13 @@ impl Quad6DoF {
             s.vel_ned[1] + c6 * (k1v[1] + 2.0 * k2v[1] + 2.0 * k3v[1] + k4v[1]),
             s.vel_ned[2] + c6 * (k1v[2] + 2.0 * k2v[2] + 2.0 * k3v[2] + k4v[2]),
         ];
-        let mut q_new = normalize_quat([
+        let q_new = normalize_quat([
             s.quat_frd_to_ned[0] + c6 * (k1q[0] + 2.0 * k2q[0] + 2.0 * k3q[0] + k4q[0]),
             s.quat_frd_to_ned[1] + c6 * (k1q[1] + 2.0 * k2q[1] + 2.0 * k3q[1] + k4q[1]),
             s.quat_frd_to_ned[2] + c6 * (k1q[2] + 2.0 * k2q[2] + 2.0 * k3q[2] + k4q[2]),
             s.quat_frd_to_ned[3] + c6 * (k1q[3] + 2.0 * k2q[3] + 2.0 * k3q[3] + k4q[3]),
         ]);
-        let mut w_new = [
+        let w_new = [
             s.omega_frd[0] + c6 * (k1w[0] + 2.0 * k2w[0] + 2.0 * k3w[0] + k4w[0]),
             s.omega_frd[1] + c6 * (k1w[1] + 2.0 * k2w[1] + 2.0 * k3w[1] + k4w[1]),
             s.omega_frd[2] + c6 * (k1w[2] + 2.0 * k2w[2] + 2.0 * k3w[2] + k4w[2]),
@@ -318,39 +375,29 @@ impl Quad6DoF {
             (s.motor_omega[3] + c6 * (k1m[3] + 2.0 * k2m[3] + 2.0 * k3m[3] + k4m[3])).clamp(0.0, max_w),
         ];
 
+        // Safety floor clamp only for extreme high-speed crashes (>8cm below landing gear)
         let ground_pd = -self.spec.landing_gear_height;
-        let mut on_ground = false;
-        if p_new[2] >= ground_pd {
-            p_new[2] = ground_pd;
+        let deep_floor_pd = ground_pd + 0.08;
+        if p_new[2] > deep_floor_pd {
+            p_new[2] = deep_floor_pd;
             if v_new[2] > 0.0 {
                 v_new[2] = if s.crashed && v_new[2] > 1.2 { -0.18 * v_new[2] } else { 0.0 };
             }
-            let damp_v = (-12.0 * dt).exp();
-            let damp_w = (-18.0 * dt).exp();
-            v_new[0] *= damp_v;
-            v_new[1] *= damp_v;
-            w_new[0] *= damp_w;
-            w_new[1] *= damp_w;
-            w_new[2] *= damp_w;
-            if !s.crashed && !s.armed {
-                let [rg, pg, yg] = quat_to_euler(q_new);
-                let d_att = (-15.0 * dt).exp();
-                q_new = euler_to_quat(rg * d_att, pg * d_att, yg);
-            }
-            on_ground = true;
         }
 
+        let (_, _, on_ground) = self.ground_contact_forces(p_new[2], v_new, q_new, w_new, s.armed, s.crashed);
+
+        // Exact discrete-impulse-consistent acceleration & IMU specific force:
+        //   sum(acc_ned * dt) == v_final - v_initial across every touchdown / takeoff / maneuver,
+        //   so PX4 EKF2 integrates the full ground-reaction impulse with ZERO velocity drift!
+        let inv_dt = 1.0 / dt.max(1e-9);
+        let acc_ned = [
+            (v_new[0] - s.vel_ned[0]) * inv_dt,
+            (v_new[1] - s.vel_ned[1]) * inv_dt,
+            (v_new[2] - s.vel_ned[2]) * inv_dt,
+        ];
         let r_b2n = quat_to_rotmat(q_new);
-        let (f_frd, _) = self.compute_forces_and_torques_frd(v_new, q_new, w_new, mw_new);
-        let (acc_ned, imu_accel_frd) = if on_ground {
-            ([0.0; 3], mat3_t_mul_v3(&r_b2n, [0.0, 0.0, -GRAVITY]))
-        } else {
-            let fned = mat3_mul_v3(&r_b2n, f_frd);
-            (
-                [fned[0] * self.mass_inv, fned[1] * self.mass_inv, fned[2] * self.mass_inv + GRAVITY],
-                [f_frd[0] * self.mass_inv, f_frd[1] * self.mass_inv, f_frd[2] * self.mass_inv],
-            )
-        };
+        let imu_accel_frd = mat3_t_mul_v3(&r_b2n, [acc_ned[0], acc_ned[1], acc_ned[2] - GRAVITY]);
 
         let mut soc_new = s.battery_soc;
         let v_bat = if self.spec.battery.enabled && s.armed {

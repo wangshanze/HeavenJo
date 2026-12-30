@@ -89,4 +89,38 @@ mod tests {
         eprintln!("[Rust Single-Core] {steps_per_sec:.0} RK4+SoftPX4 steps/s ({rtf:.1}x real-time)");
         assert!(rtf > 100.0, "Expected >100x real-time in Rust, got {rtf:.1}x");
     }
+
+    #[test]
+    fn test_touchdown_imu_impulse_conservation() {
+        for name in ["x500", "iris"] {
+            let spec = AirframeSpec::from_name(name).unwrap();
+            let mut quad = Quad6DoF::new(spec.clone());
+            // Start 0.05m above ground descending at +0.65 m/s (typical PX4 landing speed)
+            let z0 = -spec.landing_gear_height - 0.05;
+            quad.reset([0.0, 0.0, z0], [0.0, 0.0, 0.65], [1.0, 0.0, 0.0, 0.0], false, false);
+            let dt = 0.004;
+            let mut dv_imu_z = 0.0;
+            let mut peak_imu_g = 0.0_f64;
+            for _ in 0..250 {
+                let st = quad.step([0.0; 4], dt);
+                dv_imu_z += (st.imu_accel_frd[2] + GRAVITY) * dt;
+                peak_imu_g = peak_imu_g.max(st.imu_accel_frd[2].abs() / GRAVITY);
+            }
+            // Exact momentum conservation: integral of (imu_z + g) dt == v_final - v_init == -0.65 m/s
+            assert!(
+                (dv_imu_z - (-0.65)).abs() < 1e-3,
+                "{name} touchdown IMU impulse mismatch: dv={dv_imu_z} vs -0.65"
+            );
+            // Peak specific force must stay strictly below PX4 16g accel range
+            assert!(peak_imu_g < 15.0, "{name} touchdown peak IMU exceeded 15g: {peak_imu_g:.2}g");
+            // Resting altitude must equal -landing_gear_height within 1 mm
+            assert!(
+                (quad.state.pos_ned[2] - (-spec.landing_gear_height)).abs() < 1e-3,
+                "{name} resting z={} vs {}",
+                quad.state.pos_ned[2],
+                -spec.landing_gear_height
+            );
+            assert!(quad.state.on_ground);
+        }
+    }
 }

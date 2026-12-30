@@ -269,6 +269,47 @@ class Quad6DoF:
         )
         return np.array([fx, fy, fz], dtype=np.float64), np.array([tx, ty, tz], dtype=np.float64)
 
+    def _ground_contact_forces(
+        self,
+        pos_z: float,
+        vel: np.ndarray,
+        quat: np.ndarray,
+        omega: np.ndarray,
+        armed: bool,
+        crashed: bool,
+    ) -> Tuple[Tuple[float, float, float], Tuple[float, float, float], bool]:
+        """Compliant critically-damped landing-gear contact model (matches Rust Quad6DoF 1:1)."""
+        wn = 55.0
+        zeta = 1.0
+        k_acc = wn * wn
+        c_acc = 2.0 * zeta * wn
+        delta_eq = GRAVITY / k_acc
+        ground_pd = -self.spec.landing_gear_height
+        z_contact = ground_pd - delta_eq
+
+        delta = pos_z - z_contact
+        if delta <= 0.0:
+            return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), False
+
+        a_n_up = max(0.0, k_acc * delta + c_acc * float(vel[2]))
+        if a_n_up <= 0.0:
+            return (0.0, 0.0, 0.0), (0.0, 0.0, 0.0), False
+
+        contact_scale = min(2.5, max(0.15, a_n_up / GRAVITY))
+        c_xy = 14.0 * contact_scale
+        acc_g = (-c_xy * float(vel[0]), -c_xy * float(vel[1]), -a_n_up)
+
+        c_w = 18.0 * contact_scale
+        ax = -c_w * float(omega[0])
+        ay = -c_w * float(omega[1])
+        az = -c_w * float(omega[2])
+        if not crashed and not armed:
+            r_g, p_g, _ = quat_to_euler(quat)
+            k_skid = 80.0 * contact_scale
+            ax -= k_skid * r_g
+            ay -= k_skid * p_g
+        return acc_g, (ax, ay, az), True
+
     def _derivatives(
         self,
         pos: np.ndarray,
@@ -278,6 +319,8 @@ class Quad6DoF:
         m_omega: np.ndarray,
         m_omega_cmd: np.ndarray,
         wind_ned: Optional[np.ndarray] = None,
+        armed: bool = True,
+        crashed: bool = False,
     ) -> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         qw, qx, qy, qz = float(quat[0]), float(quat[1]), float(quat[2]), float(quat[3])
         qn = math.sqrt(qw * qw + qx * qx + qy * qy + qz * qz)
@@ -304,24 +347,25 @@ class Quad6DoF:
         fx, fy, fz, tx, ty, tz = self._compute_forces_torques_scalar(
             rvx, rvy, rvz, r00, r01, r02, r10, r11, r12, r20, r21, r22, ox, oy, oz, m_omega
         )
+        acc_g, alpha_g, _ = self._ground_contact_forces(float(pos[2]), vel, quat, omega, armed, crashed)
 
         mi = self._mass_inv
         acc_ned = np.array(
             [
-                (r00 * fx + r01 * fy + r02 * fz) * mi,
-                (r10 * fx + r11 * fy + r12 * fz) * mi,
-                (r20 * fx + r21 * fy + r22 * fz) * mi + GRAVITY,
+                (r00 * fx + r01 * fy + r02 * fz) * mi + acc_g[0],
+                (r10 * fx + r11 * fy + r12 * fz) * mi + acc_g[1],
+                (r20 * fx + r21 * fy + r22 * fz) * mi + GRAVITY + acc_g[2],
             ],
             dtype=np.float64,
         )
 
-        # I * dw/dt = tau - w x (I * w)
+        # I * dw/dt = tau - w x (I * w) + ground contact torque
         ix_ox, iy_oy, iz_oz = self._ix * ox, self._iy * oy, self._iz * oz
         alpha_frd = np.array(
             [
-                (tx - (oy * iz_oz - oz * iy_oy)) * self._ix_inv,
-                (ty - (oz * ix_ox - ox * iz_oz)) * self._iy_inv,
-                (tz - (ox * iy_oy - oy * ix_ox)) * self._iz_inv,
+                (tx - (oy * iz_oz - oz * iy_oy)) * self._ix_inv + alpha_g[0],
+                (ty - (oz * ix_ox - ox * iz_oz)) * self._iy_inv + alpha_g[1],
+                (tz - (ox * iy_oy - oy * ix_ox)) * self._iz_inv + alpha_g[2],
             ],
             dtype=np.float64,
         )
@@ -358,7 +402,7 @@ class Quad6DoF:
 
         p, v, q, w, mw = s.pos_ned, s.vel_ned, s.quat_frd_to_ned, s.omega_frd, s.motor_omega
 
-        k1_p, k1_v, k1_q, k1_w, k1_m = self._derivatives(p, v, q, w, mw, m_cmd, wind_ned)
+        k1_p, k1_v, k1_q, k1_w, k1_m = self._derivatives(p, v, q, w, mw, m_cmd, wind_ned, s.armed, s.crashed)
         k2_p, k2_v, k2_q, k2_w, k2_m = self._derivatives(
             p + 0.5 * dt * k1_p,
             v + 0.5 * dt * k1_v,
@@ -367,6 +411,8 @@ class Quad6DoF:
             np.maximum(mw + 0.5 * dt * k1_m, 0.0),
             m_cmd,
             wind_ned,
+            s.armed,
+            s.crashed,
         )
         k3_p, k3_v, k3_q, k3_w, k3_m = self._derivatives(
             p + 0.5 * dt * k2_p,
@@ -376,6 +422,8 @@ class Quad6DoF:
             np.maximum(mw + 0.5 * dt * k2_m, 0.0),
             m_cmd,
             wind_ned,
+            s.armed,
+            s.crashed,
         )
         k4_p, k4_v, k4_q, k4_w, k4_m = self._derivatives(
             p + dt * k3_p,
@@ -385,6 +433,8 @@ class Quad6DoF:
             np.maximum(mw + dt * k3_m, 0.0),
             m_cmd,
             wind_ned,
+            s.armed,
+            s.crashed,
         )
 
         p_new = p + (dt / 6.0) * (k1_p + 2.0 * k2_p + 2.0 * k3_p + k4_p)
@@ -397,35 +447,20 @@ class Quad6DoF:
             self.spec.max_rot_velocity * 1.15,
         )
 
-        # Ground contact constraint (z_ned = -landing_gear_height is resting on floor z_nwu=0)
+        # Safety floor clamp only for extreme high-speed crashes (>8cm below landing gear)
         ground_pd = -self.spec.landing_gear_height
-        on_ground = False
-        if p_new[2] >= ground_pd:
-            p_new[2] = ground_pd
+        deep_floor_pd = ground_pd + 0.08
+        if p_new[2] > deep_floor_pd:
+            p_new[2] = deep_floor_pd
             if v_new[2] > 0.0:
-                # Slight bounce if crashing hard onto floor, otherwise clean touchdown
                 v_new[2] = -0.18 * v_new[2] if (s.crashed and v_new[2] > 1.2) else 0.0
-            # Ground friction damps horizontal sliding and spin
-            v_new[0] *= math.exp(-12.0 * dt)
-            v_new[1] *= math.exp(-12.0 * dt)
-            w_new *= math.exp(-18.0 * dt)
-            # When resting upright & not crashed, settle cleanly on landing skids
-            if not s.crashed and not s.armed:
-                r_g, p_g, y_g = quat_to_euler(q_new)
-                from .frames import euler_to_quat
-                q_new = euler_to_quat(r_g * math.exp(-15.0 * dt), p_g * math.exp(-15.0 * dt), y_g)
-            on_ground = True
 
-        # Compute instantaneous NED acceleration & IMU specific force (for HIL_SENSOR)
+        _, _, on_ground = self._ground_contact_forces(float(p_new[2]), v_new, q_new, w_new, s.armed, s.crashed)
+
+        # Discrete-impulse-consistent acceleration & IMU specific force (for EKF2)
+        acc_ned = (v_new - v) / max(dt, 1e-9)
         R_b2n = quat_to_rotmat(q_new)
-        force_frd, _ = self.compute_forces_and_torques_frd(v_new, q_new, w_new, mw_new, wind_ned=wind_ned)
-        if on_ground:
-            acc_ned = np.zeros(3, dtype=np.float64)
-            imu_accel_frd = R_b2n.T @ np.array([0.0, 0.0, -GRAVITY], dtype=np.float64)
-        else:
-            acc_ned = (R_b2n @ force_frd) / self.mass + np.array([0.0, 0.0, GRAVITY], dtype=np.float64)
-            # Specific force measured by accelerometer: f_b = R^T * (a_ned - g_ned) = force_frd / m
-            imu_accel_frd = force_frd / self.mass
+        imu_accel_frd = R_b2n.T @ (acc_ned - np.array([0.0, 0.0, GRAVITY], dtype=np.float64))
 
         # Battery discharge update (current scales approximately with collective thrust^1.5)
         soc_new = s.battery_soc
