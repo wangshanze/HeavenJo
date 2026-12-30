@@ -1,0 +1,79 @@
+<mujoco model="heavenjo_iris">
+  <!-- Official PX4 3DR Iris Wide-X Quadrotor visual & collision airframe fragment (FLU body frame).
+       Rotor geometry matches PX4 iris.sdf.jinja exactly:
+         rotor_0 (FR, CCW): (+0.13, -0.22, +0.023)
+         rotor_1 (RL, CCW): (-0.13, +0.20, +0.023)
+         rotor_2 (FL, CW):  (+0.13, +0.22, +0.023)
+         rotor_3 (RR, CW):  (-0.13, -0.20, +0.023) -->
+  <compiler inertiafromgeom="false" autolimits="true" angle="degree"/>
+
+  <asset>
+    <material name="iris_body" rgba="0.14 0.16 0.20 1" specular="0.35" shininess="0.4"/>
+    <material name="iris_top" rgba="0.10 0.56 0.85 1" specular="0.40" shininess="0.5"/>
+    <material name="iris_arm_front" rgba="0.95 0.42 0.10 1" specular="0.25"/>
+    <material name="iris_arm_rear" rgba="0.22 0.24 0.28 1" specular="0.20"/>
+    <material name="iris_motor" rgba="0.65 0.68 0.72 1" specular="0.60"/>
+    <material name="iris_prop_ccw" rgba="0.12 0.78 0.45 0.88"/>
+    <material name="iris_prop_cw" rgba="0.92 0.24 0.28 0.88"/>
+    <material name="iris_leg" rgba="0.12 0.12 0.14 1"/>
+  </asset>
+
+  <default>
+    <default class="hj_iris_visual">
+      <geom group="2" contype="0" conaffinity="0"/>
+    </default>
+    <default class="hj_iris_collision">
+      <geom group="3" condim="1" contype="1" conaffinity="1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="drone" mocap="true" pos="0 0 1.5" quat="1 0 0 0">
+      <!-- Fuselage (3DR Iris central hull + blue top canopy + front camera pod) -->
+      <geom name="iris_hull" type="box" size="0.11 0.065 0.032" pos="0 0 0.0" material="iris_body" class="hj_iris_visual"/>
+      <geom name="iris_canopy" type="ellipsoid" size="0.095 0.055 0.025" pos="0.01 0 0.032" material="iris_top" class="hj_iris_visual"/>
+      <geom name="iris_cam_pod" type="box" size="0.022 0.042 0.018" pos="0.12 0 -0.005" material="iris_motor" class="hj_iris_visual"/>
+
+      <!-- Wide-X asymmetric arms connecting fuselage to exact iris.sdf motor hubs -->
+      <geom name="iris_arm_fr" type="capsule" fromto="0.04 -0.04 0.0 0.13 -0.22 0.010" size="0.012" material="iris_arm_front" class="hj_iris_visual"/>
+      <geom name="iris_arm_fl" type="capsule" fromto="0.04  0.04 0.0 0.13  0.22 0.010" size="0.012" material="iris_arm_front" class="hj_iris_visual"/>
+      <geom name="iris_arm_rl" type="capsule" fromto="-0.04 0.04 0.0 -0.13  0.20 0.010" size="0.012" material="iris_arm_rear" class="hj_iris_visual"/>
+      <geom name="iris_arm_rr" type="capsule" fromto="-0.04 -0.04 0.0 -0.13 -0.20 0.010" size="0.012" material="iris_arm_rear" class="hj_iris_visual"/>
+
+      <!-- Landing legs (height = 0.12m) -->
+      <geom name="iris_leg_fr" type="capsule" fromto="0.11 -0.18 0.0 0.12 -0.20 -0.11" size="0.008" material="iris_leg" class="hj_iris_visual"/>
+      <geom name="iris_leg_fl" type="capsule" fromto="0.11  0.18 0.0 0.12  0.20 -0.11" size="0.008" material="iris_leg" class="hj_iris_visual"/>
+      <geom name="iris_leg_rl" type="capsule" fromto="-0.11  0.16 0.0 -0.12  0.18 -0.11" size="0.008" material="iris_leg" class="hj_iris_visual"/>
+      <geom name="iris_leg_rr" type="capsule" fromto="-0.11 -0.16 0.0 -0.12 -0.18 -0.11" size="0.008" material="iris_leg" class="hj_iris_visual"/>
+
+      <!-- 4 Motors & Propellers at exact PX4 iris.sdf coordinates -->
+      <body name="prop0" pos="0.13 -0.22 0.023">
+        <geom type="cylinder" size="0.018 0.014" pos="0 0 -0.008" material="iris_motor" class="hj_iris_visual"/>
+        <geom type="box" size="0.115 0.014 0.003" material="iris_prop_ccw" class="hj_iris_visual"/>
+        <geom type="cylinder" size="0.12 0.002" rgba="0.12 0.78 0.45 0.18" class="hj_iris_visual"/>
+      </body>
+      <body name="prop1" pos="-0.13 0.20 0.023">
+        <geom type="cylinder" size="0.018 0.014" pos="0 0 -0.008" material="iris_motor" class="hj_iris_visual"/>
+        <geom type="box" size="0.115 0.014 0.003" material="iris_prop_ccw" class="hj_iris_visual"/>
+        <geom type="cylinder" size="0.12 0.002" rgba="0.12 0.78 0.45 0.18" class="hj_iris_visual"/>
+      </body>
+      <body name="prop2" pos="0.13 0.22 0.023">
+        <geom type="cylinder" size="0.018 0.014" pos="0 0 -0.008" material="iris_motor" class="hj_iris_visual"/>
+        <geom type="box" size="0.115 0.014 0.003" material="iris_prop_cw" class="hj_iris_visual"/>
+        <geom type="cylinder" size="0.12 0.002" rgba="0.92 0.24 0.28 0.18" class="hj_iris_visual"/>
+      </body>
+      <body name="prop3" pos="-0.13 -0.20 0.023">
+        <geom type="cylinder" size="0.018 0.014" pos="0 0 -0.008" material="iris_motor" class="hj_iris_visual"/>
+        <geom type="box" size="0.115 0.014 0.003" material="iris_prop_cw" class="hj_iris_visual"/>
+        <geom type="cylinder" size="0.12 0.002" rgba="0.92 0.24 0.28 0.18" class="hj_iris_visual"/>
+      </body>
+
+      <!-- Collision cylinder matching Iris footprint -->
+      <geom name="drone_col_sphere" type="cylinder" size="0.31 0.11" pos="0 0 0.0" class="hj_iris_collision" rgba="1 0 0 0.25"/>
+
+      <!-- Onboard FPV camera & chase camera -->
+      <camera name="fpv_cam" pos="0.14 0.0 0.0" xyaxes="0 -1 0 0 0 1" fovy="58"/>
+      <camera name="track_cam" pos="-1.6 0.0 0.65" xyaxes="0 -1 0 0.35 0 0.94" fovy="55"/>
+    </body>
+  </worldbody>
+</mujoco>

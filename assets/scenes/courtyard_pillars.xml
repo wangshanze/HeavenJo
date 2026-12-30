@@ -1,0 +1,69 @@
+<mujoco model="courtyard_pillars">
+  <!-- HeavenJo Built-in Demo Scene 1: Open Courtyard with Slalom Pillars & Goal Target.
+       Decoupled scene XML (airframe injected automatically by SceneComposer). -->
+  <compiler autolimits="true" angle="degree"/>
+
+  <statistic center="7.0 0.0 1.6" extent="11.0"/>
+
+  <visual>
+    <global offwidth="1280" offheight="960" azimuth="145" elevation="-24"/>
+    <headlight diffuse="0.40 0.40 0.40" ambient="0.32 0.32 0.32" specular="0.10 0.10 0.10"/>
+    <rgba haze="0.22 0.30 0.40 1"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.72 0.85 0.98" rgb2="0.95 0.97 1.0" width="512" height="512"/>
+    <texture type="2d" name="hj_grid_floor" builtin="checker" mark="edge"
+             rgb1="0.70 0.74 0.78" rgb2="0.80 0.83 0.87" markrgb="0.52 0.56 0.62" width="300" height="300"/>
+    <material name="hj_mat_floor" texture="hj_grid_floor" texuniform="true" texrepeat="2 2" reflectance="0.02"/>
+    <material name="hj_mat_pillar_orange" rgba="0.92 0.44 0.14 1" specular="0.22"/>
+    <material name="hj_mat_pillar_blue"   rgba="0.16 0.46 0.86 1" specular="0.22"/>
+    <material name="hj_mat_pillar_teal"   rgba="0.12 0.64 0.58 1" specular="0.22"/>
+    <material name="hj_mat_pillar_amber"  rgba="0.94 0.74 0.14 1" specular="0.22"/>
+    <material name="hj_mat_wall_low"      rgba="0.84 0.86 0.90 1" specular="0.08"/>
+    <material name="hj_mat_goal"          rgba="0.15 0.85 0.38 0.48"/>
+  </asset>
+
+  <default>
+    <default class="hj_obstacle">
+      <geom group="0" contype="1" conaffinity="1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="sun_key" pos="5.0 -4.0 8.0" dir="0.2 0.25 -1.0" diffuse="0.65 0.63 0.60" directional="true"/>
+    <light name="sun_fill" pos="12.0 5.0 6.0" dir="-0.3 -0.2 -1.0" diffuse="0.28 0.32 0.38" directional="true"/>
+
+    <camera name="overview_cam" pos="-3.2 -7.2 5.8" xyaxes="0.58 -0.81 0.0 0.30 0.22 0.93" fovy="52"/>
+
+    <!-- Ground plane (24m x 16m arena) -->
+    <geom name="floor" type="plane" pos="8.0 0 0" size="14.0 10.0 0.05" material="hj_mat_floor" contype="1" conaffinity="1"/>
+
+    <!-- Low perimeter curbs -->
+    <geom name="curb_front" type="box" pos="16.5 0 0.35" size="0.12 6.0 0.35" material="hj_mat_wall_low" class="hj_obstacle"/>
+    <geom name="curb_left"  type="box" pos="7.5  6.0 0.35" size="9.1 0.12 0.35" material="hj_mat_wall_low" class="hj_obstacle"/>
+    <geom name="curb_right" type="box" pos="7.5 -6.0 0.35" size="9.1 0.12 0.35" material="hj_mat_wall_low" class="hj_obstacle"/>
+
+    <!-- Slalom pillars -->
+    <body name="pillar_1" mocap="true" pos="4.0  0.55 2.0">
+      <geom name="geom_pillar_1" type="cylinder" size="0.28 2.0" material="hj_mat_pillar_orange" class="hj_obstacle"/>
+    </body>
+    <body name="pillar_2" mocap="true" pos="7.2 -0.65 2.0">
+      <geom name="geom_pillar_2" type="cylinder" size="0.28 2.0" material="hj_mat_pillar_blue" class="hj_obstacle"/>
+    </body>
+    <body name="pillar_3" mocap="true" pos="10.4 0.50 2.0">
+      <geom name="geom_pillar_3" type="cylinder" size="0.28 2.0" material="hj_mat_pillar_teal" class="hj_obstacle"/>
+    </body>
+    <body name="pillar_side_l" mocap="true" pos="5.6  2.6 2.0">
+      <geom name="geom_pillar_side_l" type="cylinder" size="0.34 2.0" material="hj_mat_pillar_amber" class="hj_obstacle"/>
+    </body>
+    <body name="pillar_side_r" mocap="true" pos="9.0 -2.7 2.0">
+      <geom name="geom_pillar_side_r" type="cylinder" size="0.34 2.0" material="hj_mat_pillar_amber" class="hj_obstacle"/>
+    </body>
+
+    <!-- Goal target marker (visual only, non-colliding) -->
+    <body name="goal_marker" mocap="true" pos="13.5 0.0 1.60">
+      <geom name="geom_goal" type="sphere" size="0.32" material="hj_mat_goal" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+</mujoco>

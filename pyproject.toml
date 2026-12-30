@@ -1,0 +1,50 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "heavenjo"
+version = "0.1.0"
+description = "HeavenJo: Accelerate Your Aerial Simulation — Lightweight MuJoCo Quadrotor Engine for RL, VLA, and PX4 Sim2Real."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+    { name = "wangshanze" }
+]
+keywords = ["mujoco", "uav", "quadrotor", "px4", "mavlink", "reinforcement-learning", "sim2real", "vla", "world-models"]
+dependencies = [
+    "mujoco>=3.0.0",
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "gymnasium>=0.29.0",
+    "pyyaml>=6.0",
+    "Pillow>=10.0.0",
+]
+
+[project.optional-dependencies]
+mavlink = [
+    "pymavlink>=2.4.40",
+    "pyserial>=3.5",
+]
+gui = [
+    "PySide6>=6.6.0",
+    "pyqtgraph>=0.13.0",
+]
+real = [
+    "pyrealsense2>=2.54.0",
+]
+dev = [
+    "pytest>=8.0.0",
+    "matplotlib>=3.8.0",
+]
+all = [
+    "heavenjo[mavlink,gui,dev]",
+]
+
+[project.scripts]
+heavenjo = "heavenjo.app.entry:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["heavenjo*"]

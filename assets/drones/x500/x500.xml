@@ -1,0 +1,131 @@
+<mujoco model="heavenjo_x500">
+  <!-- Official PX4 Holybro X500 v2 visual & collision airframe fragment (FLU body frame). -->
+  <compiler inertiafromgeom="false" meshdir="meshes" autolimits="true" angle="degree"/>
+
+  <asset>
+    <material name="hj_black" rgba="0.102 0.102 0.102 1"/>
+    <material name="hj_carbon" rgba="0.16 0.16 0.17 1"/>
+    <material name="hj_gray" rgba="0.30 0.30 0.30 1"/>
+    <material name="hj_white" rgba="0.93 0.93 0.93 1"/>
+    <material name="hj_green" rgba="0.13 0.62 0.28 1"/>
+    <material name="hj_blue" rgba="0.13 0.33 0.64 1"/>
+
+    <mesh name="hj_x500_frame" file="hb_x500_frame.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_arm_plastics" file="hb_x500_arm_plastics.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_motors" file="hb_x500_motors.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_tubes" file="hb_x500_tubes.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_screws" file="hb_x500_screws.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_battery_holder" file="hb_x500_battery_holder.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_leg" file="hb_x500_leg.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_propguard_center" file="hb_x500_propguard_center.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_propguard_left" file="hb_x500_propguard_left.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_propguard_right" file="hb_x500_propguard_right.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_propguard_arm" file="hb_x500_propguard_arm.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_propL" file="hb_x500_PropL.stl" scale="1e-3 1e-3 1e-3" smoothnormal="true"/>
+    <mesh name="hj_x500_propR" file="hb_x500_PropR.stl" scale="1e-3 1e-3 1e-3" smoothnormal="true"/>
+    <mesh name="hj_x500_propHub" file="hb_x500_PropHub.stl" scale="1e-3 1e-3 1e-3" smoothnormal="true"/>
+    <mesh name="hj_x500_gps_mount" file="hb_x500_gps_mount.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_gps_tube" file="hb_x500_gps_tube.stl" scale="1e-3 1e-3 1e-3" smoothnormal="true"/>
+    <mesh name="hj_x500_gps_sma" file="hb_x500_gps_sma.stl" scale="1e-3 1e-3 1e-3"/>
+    <mesh name="hj_x500_gps_antenna" file="hb_x500_gps_antenna.stl" scale="1e-3 1e-3 1e-3" smoothnormal="true"/>
+  </asset>
+
+  <default>
+    <default class="hj_drone_visual">
+      <geom group="2" type="mesh" contype="0" conaffinity="0"/>
+    </default>
+    <default class="hj_drone_collision">
+      <geom group="3" condim="1" contype="1" conaffinity="1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="drone" mocap="true" pos="0 0 1.5" quat="1 0 0 0">
+      <geom mesh="hj_x500_frame" material="hj_black" class="hj_drone_visual"/>
+      <geom mesh="hj_x500_arm_plastics" material="hj_blue" class="hj_drone_visual"/>
+      <geom mesh="hj_x500_battery_holder" material="hj_black" class="hj_drone_visual" pos="0.029 0 -0.013" quat="0 0.70710678 0.70710678 0"/>
+      <geom mesh="hj_x500_battery_holder" material="hj_black" class="hj_drone_visual" pos="-0.041 0 -0.013" quat="0 0.70710678 0.70710678 0"/>
+      <geom name="x500_battery" type="box" size="0.068 0.0215 0.0165" pos="0 0 -0.0435" material="hj_white" group="2" contype="0" conaffinity="0"/>
+      <geom mesh="hj_x500_tubes" material="hj_carbon" class="hj_drone_visual"/>
+      <geom mesh="hj_x500_screws" material="hj_gray" class="hj_drone_visual"/>
+      <geom mesh="hj_x500_motors" material="hj_black" class="hj_drone_visual" pos="0 0 0.0065"/>
+
+      <!-- Cylinder collision envelope matching Holybro X500 v2 footprint -->
+      <geom name="drone_col_sphere" type="cylinder" size="0.34 0.14" pos="0 0 0.04" class="hj_drone_collision" rgba="1 0 0 0.25"/>
+
+      <!-- 4 Propellers (matching PX4 x500_base FLU rotor positions: +-0.174m) -->
+      <body name="prop0" pos="0.174 -0.174 0.069" euler="0 0 45">
+        <geom mesh="hj_x500_propL" material="hj_black" class="hj_drone_visual"/>
+        <geom mesh="hj_x500_propHub" material="hj_gray" class="hj_drone_visual"/>
+      </body>
+      <body name="prop1" pos="-0.174 0.174 0.069" euler="0 0 135">
+        <geom mesh="hj_x500_propL" material="hj_black" class="hj_drone_visual"/>
+        <geom mesh="hj_x500_propHub" material="hj_gray" class="hj_drone_visual"/>
+      </body>
+      <body name="prop2" pos="0.174 0.174 0.069" euler="0 0 225">
+        <geom mesh="hj_x500_propR" material="hj_black" class="hj_drone_visual"/>
+        <geom mesh="hj_x500_propHub" material="hj_gray" class="hj_drone_visual"/>
+      </body>
+      <body name="prop3" pos="-0.174 -0.174 0.069" euler="0 0 315">
+        <geom mesh="hj_x500_propR" material="hj_black" class="hj_drone_visual"/>
+        <geom mesh="hj_x500_propHub" material="hj_gray" class="hj_drone_visual"/>
+      </body>
+
+      <!-- Prop guards -->
+      <body name="propguard0" pos="0.17678 -0.17678 0.0245" euler="0 0 -135">
+        <geom mesh="hj_x500_propguard_center" material="hj_white" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_left" material="hj_white" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_right" material="hj_white" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_arm" material="hj_black" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+      </body>
+      <body name="propguard1" pos="-0.17678 -0.17678 0.0245" euler="0 0 -225">
+        <geom mesh="hj_x500_propguard_center" material="hj_green" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_left" material="hj_green" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_right" material="hj_green" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_arm" material="hj_black" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+      </body>
+      <body name="propguard2" pos="-0.17678 0.17678 0.0245" euler="0 0 45">
+        <geom mesh="hj_x500_propguard_center" material="hj_green" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_left" material="hj_green" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_right" material="hj_green" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_arm" material="hj_black" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+      </body>
+      <body name="propguard3" pos="0.17678 0.17678 0.0245" euler="0 0 -45">
+        <geom mesh="hj_x500_propguard_center" material="hj_white" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_left" material="hj_white" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_right" material="hj_white" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+        <geom mesh="hj_x500_propguard_arm" material="hj_black" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+      </body>
+
+      <!-- Landing legs & GPS antennas -->
+      <body name="leg0" pos="0.17678 -0.17678 0.0245" euler="0 0 -135">
+        <geom mesh="hj_x500_leg" material="hj_black" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+      </body>
+      <body name="leg1" pos="-0.17678 -0.17678 0.0245" euler="0 0 -225">
+        <geom mesh="hj_x500_leg" material="hj_black" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+      </body>
+      <body name="leg2" pos="-0.17678 0.17678 0.0245" euler="0 0 45">
+        <geom mesh="hj_x500_leg" material="hj_black" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+      </body>
+      <body name="leg3" pos="0.17678 0.17678 0.0245" euler="0 0 -45">
+        <geom mesh="hj_x500_leg" material="hj_black" class="hj_drone_visual" quat="0 0 0.70710678 0.70710678"/>
+      </body>
+      <body name="gps_left" pos="0 0.05 0.032" euler="0 0 90">
+        <geom mesh="hj_x500_gps_mount" material="hj_black" class="hj_drone_visual"/>
+        <geom mesh="hj_x500_gps_tube" material="hj_carbon" class="hj_drone_visual"/>
+        <geom mesh="hj_x500_gps_sma" material="hj_gray" class="hj_drone_visual"/>
+        <geom mesh="hj_x500_gps_antenna" material="hj_black" class="hj_drone_visual" pos="0.1681 0 0.1396"/>
+      </body>
+      <body name="gps_right" pos="0 -0.05 0.032" euler="0 0 -90">
+        <geom mesh="hj_x500_gps_mount" material="hj_black" class="hj_drone_visual"/>
+        <geom mesh="hj_x500_gps_tube" material="hj_carbon" class="hj_drone_visual"/>
+        <geom mesh="hj_x500_gps_sma" material="hj_gray" class="hj_drone_visual"/>
+        <geom mesh="hj_x500_gps_antenna" material="hj_black" class="hj_drone_visual" pos="0.1681 0 0.1396"/>
+      </body>
+
+      <!-- Onboard FPV camera (58 deg VFOV matching RealSense D435i, forward +X) & chase camera -->
+      <camera name="fpv_cam" pos="0.15 0.0 0.02" xyaxes="0 -1 0 0 0 1" fovy="58"/>
+      <camera name="track_cam" pos="-1.8 0.0 0.75" xyaxes="0 -1 0 0.35 0 0.94" fovy="55"/>
+    </body>
+  </worldbody>
+</mujoco>

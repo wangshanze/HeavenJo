@@ -1,0 +1,77 @@
+<mujoco model="slalom_tilted_gap">
+  <!-- HeavenJo Built-in Demo Scene 2: Indoor Agile Corridor with Slalom Poles & Tilted Narrow Gap.
+       Aligned with Diff-VLC agile flight benchmarks (decoupled scene XML). -->
+  <compiler autolimits="true" angle="degree"/>
+
+  <statistic center="7.5 0.0 1.6" extent="11.5"/>
+
+  <visual>
+    <global offwidth="1280" offheight="960" azimuth="145" elevation="-22"/>
+    <headlight diffuse="0.38 0.38 0.38" ambient="0.30 0.30 0.30" specular="0.10 0.10 0.10"/>
+    <rgba haze="0.18 0.25 0.35 1"/>
+  </visual>
+
+  <asset>
+    <texture type="skybox" builtin="gradient" rgb1="0.82 0.90 0.98" rgb2="0.96 0.98 1.0" width="512" height="512"/>
+    <texture type="2d" name="hj_gap_floor" builtin="checker" mark="edge"
+             rgb1="0.68 0.72 0.77" rgb2="0.78 0.82 0.86" markrgb="0.52 0.57 0.63" width="300" height="300"/>
+    <material name="hj_mat_floor"      texture="hj_gap_floor" texuniform="true" texrepeat="2 2" reflectance="0.02"/>
+    <material name="hj_mat_wall"       rgba="0.92 0.93 0.95 1" specular="0.05"/>
+    <material name="hj_mat_ceiling"    rgba="0.95 0.96 0.98 1"/>
+    <material name="hj_mat_pole"       rgba="0.95 0.72 0.10 1" specular="0.25"/>
+    <material name="hj_mat_gap_frame"  rgba="0.22 0.27 0.34 1" specular="0.20"/>
+    <material name="hj_mat_gap_accent" rgba="0.95 0.42 0.12 1" specular="0.30"/>
+    <material name="hj_mat_gap_cyan"   rgba="0.10 0.76 0.72 1" specular="0.30"/>
+    <material name="hj_mat_goal"       rgba="0.15 0.82 0.35 0.45"/>
+  </asset>
+
+  <default>
+    <default class="hj_obstacle">
+      <geom group="0" contype="1" conaffinity="1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <light name="key_light" pos="4.0 -2.0 4.0" dir="0.2 0.2 -1.0" diffuse="0.52 0.50 0.48" directional="true"/>
+    <light name="fill_light" pos="10.0 2.5 3.8" dir="-0.3 -0.2 -1.0" diffuse="0.30 0.32 0.36" directional="true"/>
+
+    <camera name="overview_cam" pos="-2.4 -6.6 5.6" xyaxes="0.580 -0.815 0.000 0.295 0.210 0.932" fovy="52"/>
+
+    <!-- Indoor 16m x 9m x 4.2m flight hall -->
+    <geom name="floor"      type="plane" pos="7.5  0.0 0.0" size="9.0 5.5 0.05" material="hj_mat_floor" contype="1" conaffinity="1"/>
+    <geom name="wall_front" type="box"   pos="15.5 0.0 2.1" size="0.1 4.6 2.1"  material="hj_mat_wall" class="hj_obstacle"/>
+    <geom name="wall_left"  type="box"   pos="7.5  4.5 2.1" size="8.1 0.1 2.1"  material="hj_mat_wall" class="hj_obstacle"/>
+    <geom name="wall_back"  type="box"   pos="-0.5 0.0 2.1" size="0.1 4.6 2.1"  material="hj_mat_wall" group="1" contype="1" conaffinity="1"/>
+    <geom name="wall_right" type="box"   pos="7.5 -4.5 2.1" size="8.1 0.1 2.1"  material="hj_mat_wall" group="1" contype="1" conaffinity="1"/>
+    <geom name="ceiling"    type="box"   pos="7.5  0.0 4.2" size="8.1 4.6 0.05" material="hj_mat_ceiling" group="1" contype="1" conaffinity="1"/>
+
+    <!-- Slalom poles -->
+    <body name="pole_1" mocap="true" pos="4.0 0.45 1.9">
+      <geom name="geom_pole_1" type="cylinder" size="0.08 1.9" material="hj_mat_pole" class="hj_obstacle"/>
+    </body>
+    <body name="pole_2" mocap="true" pos="6.4 -0.45 1.9">
+      <geom name="geom_pole_2" type="cylinder" size="0.08 1.9" material="hj_mat_pole" class="hj_obstacle"/>
+    </body>
+
+    <!-- Tilted narrow gap (+28 deg roll) -->
+    <body name="tilted_gap_1" mocap="true" pos="9.8 0.0 1.65" euler="28 0 0">
+      <geom name="gap1_top"    type="box" pos="0 0  0.55" size="0.10 0.90 0.10" material="hj_mat_gap_frame" class="hj_obstacle"/>
+      <geom name="gap1_bottom" type="box" pos="0 0 -0.55" size="0.10 0.90 0.10" material="hj_mat_gap_frame" class="hj_obstacle"/>
+      <geom name="gap1_left"   type="box" pos="0  0.80 0" size="0.10 0.10 0.45" material="hj_mat_gap_accent" class="hj_obstacle"/>
+      <geom name="gap1_right"  type="box" pos="0 -0.80 0" size="0.10 0.10 0.45" material="hj_mat_gap_accent" class="hj_obstacle"/>
+    </body>
+
+    <!-- Second tilted gap (-25 deg roll) -->
+    <body name="tilted_gap_2" mocap="true" pos="12.8 -0.20 1.75" euler="-25 0 0">
+      <geom name="gap2_top"    type="box" pos="0 0  0.55" size="0.10 0.90 0.10" material="hj_mat_gap_frame" class="hj_obstacle"/>
+      <geom name="gap2_bottom" type="box" pos="0 0 -0.55" size="0.10 0.90 0.10" material="hj_mat_gap_frame" class="hj_obstacle"/>
+      <geom name="gap2_left"   type="box" pos="0  0.80 0" size="0.10 0.10 0.45" material="hj_mat_gap_cyan" class="hj_obstacle"/>
+      <geom name="gap2_right"  type="box" pos="0 -0.80 0" size="0.10 0.10 0.45" material="hj_mat_gap_cyan" class="hj_obstacle"/>
+    </body>
+
+    <!-- Goal marker -->
+    <body name="goal_marker" mocap="true" pos="14.5 0.0 1.65">
+      <geom name="geom_goal" type="sphere" size="0.30" material="hj_mat_goal" contype="0" conaffinity="0"/>
+    </body>
+  </worldbody>
+</mujoco>
