@@ -1,5 +1,4 @@
-//! Pure-Rust MuJoCo MJCF Scene + Airframe XML Composer.
-//! Supports both decoupled (Scene XML + Airframe XML) and standalone full MuJoCo XML files.
+//! Pure-Rust MuJoCo MJCF Scene + Airframe XML Composer (roxmltree AST-exact, nested-tag safe!).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -55,7 +54,7 @@ pub fn resolve_airframe_xml(airframe: &str) -> Result<PathBuf, String> {
     }
 }
 
-/// Rewrite relative `file="..."` attributes inside `<asset>...</asset>` to absolute POSIX paths.
+/// Rewrite relative `file="..."` attributes inside `<asset>` to clean absolute POSIX paths.
 fn absolutize_asset_paths(xml: &str, xml_dir: &Path) -> String {
     let doc = match roxmltree::Document::parse(xml) {
         Ok(d) => d,
@@ -63,7 +62,7 @@ fn absolutize_asset_paths(xml: &str, xml_dir: &Path) -> String {
     };
     let mut meshdir = PathBuf::from(".");
     let mut texdir = PathBuf::from(".");
-    if let Some(comp) = doc.descendants().find(|n| n.has_tag_name("compiler")) {
+    if let Some(comp) = doc.root_element().children().find(|n| n.has_tag_name("compiler")) {
         if let Some(m) = comp.attribute("meshdir") {
             meshdir = PathBuf::from(m);
         }
@@ -75,7 +74,7 @@ fn absolutize_asset_paths(xml: &str, xml_dir: &Path) -> String {
     let tex_base = if texdir.is_absolute() { texdir } else { xml_dir.join(texdir) };
 
     let mut replacements: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    if let Some(asset) = doc.descendants().find(|n| n.has_tag_name("asset")) {
+    if let Some(asset) = doc.root_element().children().find(|n| n.has_tag_name("asset")) {
         for child in asset.children().filter(|n| n.is_element()) {
             if let Some(attr) = child.attribute_node("file") {
                 let raw = attr.value();
@@ -84,15 +83,13 @@ fn absolutize_asset_paths(xml: &str, xml_dir: &Path) -> String {
                     let base = if child.has_tag_name("texture") { &tex_base } else { &mesh_base };
                     let abs = base.join(p);
                     let clean = abs.to_string_lossy().replace('\\', "/");
-                    // Strip Windows verbatim prefix `\\?\` if present
                     let clean = clean.trim_start_matches("//?/").to_string();
                     replacements.push((attr.range_value(), clean));
                 }
             }
         }
     }
-    // Strip meshdir / texturedir attributes from compiler so MuJoCo uses our absolute paths cleanly
-    if let Some(comp) = doc.descendants().find(|n| n.has_tag_name("compiler")) {
+    if let Some(comp) = doc.root_element().children().find(|n| n.has_tag_name("compiler")) {
         for attr_name in ["meshdir", "texturedir"] {
             if let Some(attr) = comp.attribute_node(attr_name) {
                 replacements.push((attr.range(), String::new()));
@@ -108,12 +105,37 @@ fn absolutize_asset_paths(xml: &str, xml_dir: &Path) -> String {
     out
 }
 
-fn extract_inner(xml: &str, tag: &str) -> Option<String> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let s = xml.find(&open)? + open.len();
-    let e = xml[s..].find(&close)? + s;
-    Some(xml[s..e].to_string())
+/// Extract exact inner XML of a TOP-LEVEL child of `<mujoco>` (handles arbitrarily nested tags like `<default>`!).
+fn extract_top_level_inner(xml: &str, tag: &str) -> Option<String> {
+    let doc = roxmltree::Document::parse(xml).ok()?;
+    let node = doc.root_element().children().find(|n| n.has_tag_name(tag))?;
+    let outer = &xml[node.range()];
+    let open_end = outer.find('>')? + 1;
+    let close_tag = format!("</{tag}>");
+    let close_start = outer.rfind(&close_tag)?;
+    if close_start >= open_end {
+        Some(outer[open_end..close_start].to_string())
+    } else {
+        None
+    }
+}
+
+/// Insert `snippet` right before the closing tag of a TOP-LEVEL child of `<mujoco>` (nested-tag safe!).
+fn insert_into_top_level(xml: &mut String, tag: &str, snippet: &str) {
+    let insert_pos = {
+        let Ok(doc) = roxmltree::Document::parse(xml) else {
+            return;
+        };
+        let Some(node) = doc.root_element().children().find(|n| n.has_tag_name(tag)) else {
+            return;
+        };
+        let range = node.range();
+        let close_tag = format!("</{tag}>");
+        xml[range.clone()].rfind(&close_tag).map(|rel| range.start + rel)
+    };
+    if let Some(pos) = insert_pos {
+        xml.insert_str(pos, &format!("\n{snippet}\n"));
+    }
 }
 
 /// Compose Scene XML + Airframe XML into a temporary self-contained MJCF file path.
@@ -128,20 +150,14 @@ pub fn compose_to_temp_xml(scene: &str, airframe: &str) -> Result<PathBuf, Strin
         let drone_raw = fs::read_to_string(&drone_path).map_err(|e| e.to_string())?;
         let drone_xml = absolutize_asset_paths(&drone_raw, drone_path.parent().unwrap_or(Path::new(".")));
 
-        if let Some(d_assets) = extract_inner(&drone_xml, "asset") {
-            if let Some(pos) = scene_xml.find("</asset>") {
-                scene_xml.insert_str(pos, &format!("\n{d_assets}\n"));
-            }
+        if let Some(d_assets) = extract_top_level_inner(&drone_xml, "asset") {
+            insert_into_top_level(&mut scene_xml, "asset", &d_assets);
         }
-        if let Some(d_def) = extract_inner(&drone_xml, "default") {
-            if let Some(pos) = scene_xml.find("</default>") {
-                scene_xml.insert_str(pos, &format!("\n{d_def}\n"));
-            }
+        if let Some(d_def) = extract_top_level_inner(&drone_xml, "default") {
+            insert_into_top_level(&mut scene_xml, "default", &d_def);
         }
-        if let Some(d_wb) = extract_inner(&drone_xml, "worldbody") {
-            if let Some(pos) = scene_xml.find("</worldbody>") {
-                scene_xml.insert_str(pos, &format!("\n{d_wb}\n"));
-            }
+        if let Some(d_wb) = extract_top_level_inner(&drone_xml, "worldbody") {
+            insert_into_top_level(&mut scene_xml, "worldbody", &d_wb);
         }
     }
 

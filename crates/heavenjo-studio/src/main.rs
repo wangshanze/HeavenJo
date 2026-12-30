@@ -575,7 +575,7 @@ impl eframe::App for HeavenJoApp {
         // ==================== 1. TOP HEADER BAR ====================
         egui::TopBottomPanel::top("top_bar").exact_height(42.0).show(ctx, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(RichText::new("✦ HeavenJo").size(16.0).strong().color(Color32::from_rgb(88, 166, 255)));
+                ui.label(RichText::new("HeavenJo").size(16.0).strong().color(Color32::from_rgb(88, 166, 255)));
                 ui.separator();
 
                 let play_lbl = if self.running { lang.t("暂停", "Pause") } else { lang.t("继续", "Play") };
@@ -678,6 +678,7 @@ impl eframe::App for HeavenJoApp {
 
                     // Card 1: Airframe & Scene
                     egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         ui.label(RichText::new(lang.t("机型与场景", "Airframe & Scene")).strong().color(Color32::from_rgb(121, 192, 255)));
                         ui.add_space(4.0);
                         let mut reload = false;
@@ -715,7 +716,7 @@ impl eframe::App for HeavenJoApp {
                             ui.end_row();
                         });
                         ui.add_space(4.0);
-                        if ui.button(lang.t("导入自定义 MuJoCo XML...", "Import Custom MuJoCo XML...")).clicked() {
+                        if ui.add_sized([ui.available_width(), 24.0], egui::Button::new(lang.t("导入自定义 MuJoCo XML...", "Import Custom MuJoCo XML..."))).clicked() {
                             if let Some(path) = rfd::FileDialog::new().add_filter("MuJoCo XML", &["xml"]).pick_file() {
                                 self.scene = path.to_string_lossy().to_string();
                                 reload = true;
@@ -730,6 +731,7 @@ impl eframe::App for HeavenJoApp {
 
                     // Card 2: Unambiguous 3-Way Flight Control Source
                     egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         ui.label(RichText::new(lang.t("控制源与飞控模式", "Flight Control Source")).strong().color(Color32::from_rgb(121, 192, 255)));
                         ui.add_space(4.0);
                         let mut desired = self.backend_mode;
@@ -784,6 +786,7 @@ impl eframe::App for HeavenJoApp {
                     let manual_enabled = self.backend_mode == BackendMode::ManualSoftPx4;
                     ui.add_enabled_ui(manual_enabled, |ui| {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
                             ui.label(RichText::new(lang.t("手动控制与期望值", "Manual Control & Setpoints")).strong().color(Color32::from_rgb(121, 192, 255)));
                             ui.add_space(4.0);
                             let mut cm = self.control_mode;
@@ -848,6 +851,7 @@ impl eframe::App for HeavenJoApp {
 
                     // Card 4: Shortcuts
                     egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         ui.label(RichText::new(lang.t("键鼠快捷操作", "Shortcuts")).strong().color(Color32::from_rgb(121, 192, 255)));
                         ui.label(
                             RichText::new(lang.t(
@@ -873,6 +877,7 @@ impl eframe::App for HeavenJoApp {
 
                     // Vision Preview Card (FPV RGB + D435i Depth 50/50)
                     egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(lang.t("机载视觉（RGB + D435i 深度）", "Onboard Vision (RGB + Depth)")).strong().color(Color32::from_rgb(121, 192, 255)));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -908,6 +913,7 @@ impl eframe::App for HeavenJoApp {
 
                     // 2x2 Rotor Gauges
                     egui::Frame::group(ui.style()).show(ui, |ui| {
+                        ui.set_min_width(ui.available_width());
                         ui.label(RichText::new(lang.t("四旋翼实时转速 (rad/s)", "Rotor Speeds (rad/s)")).strong().color(Color32::from_rgb(121, 192, 255)));
                         let max_w = self.spec.max_rot_velocity as f32;
                         let labels = ["M0 FR", "M1 RL", "M2 FL", "M3 RR"];

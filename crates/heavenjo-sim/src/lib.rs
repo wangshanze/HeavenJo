@@ -222,3 +222,26 @@ impl Drop for MujocoSim {
         let _ = std::fs::remove_file(&self.temp_xml);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_load_all_builtin_scenes_and_airframes() {
+        for scene in ["slalom_tilted_gap", "courtyard_pillars"] {
+            for airframe in ["x500", "iris"] {
+                let mut sim = MujocoSim::load(scene, airframe)
+                    .unwrap_or_else(|e| panic!("Failed to load {scene} + {airframe}: {e}"));
+                sim.sync_pose_ned([1.0, 0.0, -1.5], [1.0, 0.0, 0.0, 0.0]);
+                assert!(sim.get_collision(true).is_none(), "Unexpected initial collision in {scene}/{airframe}");
+            }
+        }
+        // Verify pole_1 collision detection in Rust FFI
+        let mut sim = MujocoSim::load("slalom_tilted_gap", "x500").unwrap();
+        sim.sync_pose_ned([3.70, -0.45, -1.5], [1.0, 0.0, 0.0, 0.0]);
+        let hit = sim.get_collision(true).expect("Expected pole_1 collision hit!");
+        assert_eq!(hit.obstacle, "geom_pole_1");
+        assert!(hit.normal_ned[0] < -0.9, "Expected outward normal ~[-1,0,0], got {:?}", hit.normal_ned);
+    }
+}
