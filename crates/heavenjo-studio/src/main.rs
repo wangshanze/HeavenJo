@@ -111,12 +111,13 @@ fn section_header(
     title: &str,
     right_slot: impl FnOnce(&mut egui::Ui),
 ) {
+    let w = ui.available_width().max(120.0);
     let frame = egui::Frame::none()
         .fill(C_SEC_HDR)
         .stroke(Stroke::new(1.0_f32, C_BORDER))
         .inner_margin(Margin::symmetric(10.0, 6.0));
     frame.show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
+        ui.set_width((w - 20.0).max(100.0));
         ui.horizontal(|ui| {
             let arrow = if *open { "▾" } else { "▸" };
             let lbl = RichText::new(format!("{arrow}  {title}")).size(14.0).strong().color(C_TEXT_HI);
@@ -295,6 +296,7 @@ struct HeavenJoApp {
 
     // UE5 / Isaac Sim Single-Right Inspector state
     show_inspector: bool,
+    inspector_width: f32,
     inspector_tab: InspectorTab,
     sec_ctrl: bool,
     sec_vision: bool,
@@ -392,6 +394,7 @@ impl HeavenJoApp {
             show_collision: false,
             last_hit_name: String::new(),
             show_inspector: true,
+            inspector_width: 356.0,
             inspector_tab: InspectorTab::CtrlVision,
             sec_ctrl: true,
             sec_vision: true,
@@ -1294,22 +1297,23 @@ impl HeavenJoApp {
         let names = ["M0 FR", "M1 RL", "M2 FL", "M3 RR"];
         egui::Frame::none().inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 7.0;
-            let w_total = ui.available_width();
+            let w_total = ui.available_width().max(200.0);
             for (idx, name) in names.iter().enumerate() {
                 let wv = self.quad.state.motor_omega[idx] as f32;
                 let frac = (wv / max_w).clamp(0.0, 1.0);
                 ui.horizontal(|ui| {
                     ui.add_sized([54.0, 18.0], egui::Label::new(RichText::new(*name).monospace().size(13.0).color(C_MUTED)));
-                    let bar_w = (w_total - 114.0).max(60.0);
+                    let bar_w = (w_total - 134.0).max(50.0);
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 8.0), Sense::hover());
                     ui.painter().rect(rect, Rounding::same(1.5), C_TROUGH, Stroke::new(1.0_f32, C_BORDER));
                     if frac > 0.001 {
                         let fill_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height()));
                         ui.painter().rect_filled(fill_rect, Rounding::same(1.5), C_ACCENT);
                     }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{wv:4.0}")).monospace().size(13.0).color(C_TEXT));
-                    });
+                    ui.add_sized(
+                        [44.0, 18.0],
+                        egui::Label::new(RichText::new(format!("{wv:4.0}")).monospace().size(13.0).color(C_TEXT)),
+                    );
                 });
             }
         });
@@ -1324,16 +1328,18 @@ impl HeavenJoApp {
 
         egui::Frame::none().inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
             let log_h = ui.available_height().max(150.0).min(280.0);
+            let inner_w = (ui.available_width() - 18.0).max(160.0);
             egui::Frame::none()
                 .fill(C_TROUGH)
                 .stroke(Stroke::new(1.0_f32, C_BORDER))
                 .rounding(Rounding::same(2.0))
                 .inner_margin(Margin::symmetric(8.0, 6.0))
                 .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
+                    ui.set_width(inner_w);
                     egui::ScrollArea::vertical()
                         .id_salt("studio_console_log")
                         .max_height(log_h)
+                        .max_width(inner_w)
                         .stick_to_bottom(true)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
@@ -1605,109 +1611,112 @@ impl HeavenJoApp {
                         ControlMode::Ctbr => "ctbr",
                         _ => "other",
                     };
-                    let val_w = (ui.available_width() - 96.0).max(165.0);
-                    egui::Grid::new("ctrl_props")
-                        .num_columns(2)
-                        .spacing([10.0, 8.0])
-                        .min_col_width(86.0)
-                        .show(ui, |ui| {
-                            ui.label(RichText::new(lang.t("控制模式", "Mode")).size(13.5).color(C_MUTED));
-                            egui::ComboBox::from_id_salt("cm_cmb")
-                                .width(val_w)
-                                .selected_text(RichText::new(cm_name(self.control_mode)).monospace().size(13.5))
-                                .show_ui(ui, |ui| {
-                                    for c in [ControlMode::Position, ControlMode::Velocity, ControlMode::Attitude, ControlMode::Ctbr] {
-                                        ui.selectable_value(&mut cm, c, cm_name(c));
-                                    }
-                                });
-                            ui.end_row();
-                            if cm != self.control_mode {
-                                self.reset_setpoints_for_mode(cm);
-                            }
+                    let avail_w = ui.available_width().max(240.0);
+                    let lbl_w = 78.0_f32;
+                    let val_w = (avail_w - lbl_w - 10.0).max(150.0);
+                    ui.spacing_mut().item_spacing.y = 8.0;
 
-                            let rows: [(&str, &str, f64, f64, f64, usize); 4] = match self.control_mode {
-                                ControlMode::Position => [
-                                    ("X (N)", "m", -20.0, 30.0, 0.20, 2),
-                                    ("Y (E)", "m", -20.0, 20.0, 0.20, 2),
-                                    ("Z (D)", "m", -12.0, -0.15, 0.20, 2),
-                                    ("Yaw", "°", -180.0, 180.0, 5.0, 1),
-                                ],
-                                ControlMode::Velocity => [
-                                    ("Vx", "m/s", -8.0, 8.0, 0.25, 2),
-                                    ("Vy", "m/s", -8.0, 8.0, 0.25, 2),
-                                    ("Vz", "m/s", -3.0, 1.5, 0.20, 2),
-                                    ("Yaw r", "°/s", -120.0, 120.0, 5.0, 1),
-                                ],
-                                ControlMode::Attitude => [
-                                    ("Thrust", "", 0.0, 1.0, 0.02, 2),
-                                    ("Roll", "°", -45.0, 45.0, 2.0, 1),
-                                    ("Pitch", "°", -45.0, 45.0, 2.0, 1),
-                                    ("Yaw", "°", -180.0, 180.0, 5.0, 1),
-                                ],
-                                _ => [
-                                    ("Thrust c", "m/s²", 0.0, self.spec.max_specific_thrust(), 0.25, 2),
-                                    ("ωx", "°/s", -180.0, 180.0, 5.0, 1),
-                                    ("ωy", "°/s", -180.0, 180.0, 5.0, 1),
-                                    ("ωz", "°/s", -120.0, 120.0, 5.0, 1),
-                                ],
-                            };
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.add_sized([lbl_w, 26.0], egui::Label::new(RichText::new(lang.t("控制模式", "Mode")).size(13.5).color(C_MUTED)));
+                        egui::ComboBox::from_id_salt("cm_cmb")
+                            .width(val_w)
+                            .selected_text(RichText::new(cm_name(self.control_mode)).monospace().size(13.5))
+                            .show_ui(ui, |ui| {
+                                for c in [ControlMode::Position, ControlMode::Velocity, ControlMode::Attitude, ControlMode::Ctbr] {
+                                    ui.selectable_value(&mut cm, c, cm_name(c));
+                                }
+                            });
+                    });
+                    if cm != self.control_mode {
+                        self.reset_setpoints_for_mode(cm);
+                    }
 
-                            for (i, (lbl, unit, lo, hi, step, dec)) in rows.into_iter().enumerate() {
-                                ui.label(RichText::new(lbl).size(13.5).color(C_MUTED));
-                                // Clean numeric stepper: normal I-beam TextEdit + [-] [+] buttons (ZERO double-arrow cursor!)
-                                ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 4.0;
-                                    let btn_s = Vec2::new(26.0, 26.0);
-                                    if ui
-                                        .add(
-                                            egui::Button::new(RichText::new("−").size(14.0).color(C_TEXT))
-                                                .fill(C_BTN_BG)
-                                                .stroke(Stroke::new(1.0_f32, C_BORDER_HI))
-                                                .rounding(Rounding::same(2.0))
-                                                .min_size(btn_s),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.sp[i] = (self.sp[i] - step).clamp(lo, hi);
-                                        self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
-                                    }
+                    let rows: [(&str, &str, f64, f64, f64, usize); 4] = match self.control_mode {
+                        ControlMode::Position => [
+                            ("X (N)", "m", -20.0, 30.0, 0.20, 2),
+                            ("Y (E)", "m", -20.0, 20.0, 0.20, 2),
+                            ("Z (D)", "m", -12.0, -0.15, 0.20, 2),
+                            ("Yaw", "°", -180.0, 180.0, 5.0, 1),
+                        ],
+                        ControlMode::Velocity => [
+                            ("Vx", "m/s", -8.0, 8.0, 0.25, 2),
+                            ("Vy", "m/s", -8.0, 8.0, 0.25, 2),
+                            ("Vz", "m/s", -3.0, 1.5, 0.20, 2),
+                            ("Yaw r", "°/s", -120.0, 120.0, 5.0, 1),
+                        ],
+                        ControlMode::Attitude => [
+                            ("Thrust", "", 0.0, 1.0, 0.02, 2),
+                            ("Roll", "°", -45.0, 45.0, 2.0, 1),
+                            ("Pitch", "°", -45.0, 45.0, 2.0, 1),
+                            ("Yaw", "°", -180.0, 180.0, 5.0, 1),
+                        ],
+                        _ => [
+                            ("Thrust c", "m/s²", 0.0, self.spec.max_specific_thrust(), 0.25, 2),
+                            ("ωx", "°/s", -180.0, 180.0, 5.0, 1),
+                            ("ωy", "°/s", -180.0, 180.0, 5.0, 1),
+                            ("ωz", "°/s", -120.0, 120.0, 5.0, 1),
+                        ],
+                    };
 
-                                    let edit_w = (val_w - 60.0 - if unit.is_empty() { 0.0 } else { 32.0 }).max(74.0);
-                                    let resp = ui.add_sized(
-                                        [edit_w, 26.0],
-                                        egui::TextEdit::singleline(&mut self.sp_text[i])
-                                            .font(FontId::monospace(13.5))
-                                            .horizontal_align(egui::Align::Center),
-                                    );
-                                    let enter_pressed = resp.lost_focus() || (resp.has_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter)));
-                                    if enter_pressed {
-                                        if let Ok(parsed) = self.sp_text[i].trim().parse::<f64>() {
-                                            self.sp[i] = parsed.clamp(lo, hi);
-                                        }
-                                        self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
-                                    }
+                    for (i, (lbl, unit, lo, hi, step, dec)) in rows.into_iter().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 10.0;
+                            ui.add_sized([lbl_w, 26.0], egui::Label::new(RichText::new(lbl).size(13.5).color(C_MUTED)));
+                            // Clean numeric stepper: normal I-beam TextEdit + [-] [+] buttons (ZERO double-arrow cursor!)
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                let btn_s = Vec2::new(26.0, 26.0);
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("−").size(14.0).color(C_TEXT))
+                                            .fill(C_BTN_BG)
+                                            .stroke(Stroke::new(1.0_f32, C_BORDER_HI))
+                                            .rounding(Rounding::same(2.0))
+                                            .min_size(btn_s),
+                                    )
+                                    .clicked()
+                                {
+                                    self.sp[i] = (self.sp[i] - step).clamp(lo, hi);
+                                    self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+                                }
 
-                                    if ui
-                                        .add(
-                                            egui::Button::new(RichText::new("+").size(14.0).color(C_TEXT))
-                                                .fill(C_BTN_BG)
-                                                .stroke(Stroke::new(1.0_f32, C_BORDER_HI))
-                                                .rounding(Rounding::same(2.0))
-                                                .min_size(btn_s),
-                                        )
-                                        .clicked()
-                                    {
-                                        self.sp[i] = (self.sp[i] + step).clamp(lo, hi);
-                                        self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+                                let unit_w = if unit.is_empty() { 0.0 } else { 34.0 };
+                                let edit_w = (val_w - 60.0 - unit_w).max(58.0);
+                                let resp = ui.add_sized(
+                                    [edit_w, 26.0],
+                                    egui::TextEdit::singleline(&mut self.sp_text[i])
+                                        .font(FontId::monospace(13.5))
+                                        .horizontal_align(egui::Align::Center),
+                                );
+                                let enter_pressed = resp.lost_focus() || (resp.has_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter)));
+                                if enter_pressed {
+                                    if let Ok(parsed) = self.sp_text[i].trim().parse::<f64>() {
+                                        self.sp[i] = parsed.clamp(lo, hi);
                                     }
+                                    self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+                                }
 
-                                    if !unit.is_empty() {
-                                        ui.add_sized([28.0, 26.0], egui::Label::new(RichText::new(unit).monospace().size(12.5).color(C_MUTED)));
-                                    }
-                                });
-                                ui.end_row();
-                            }
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new("+").size(14.0).color(C_TEXT))
+                                            .fill(C_BTN_BG)
+                                            .stroke(Stroke::new(1.0_f32, C_BORDER_HI))
+                                            .rounding(Rounding::same(2.0))
+                                            .min_size(btn_s),
+                                    )
+                                    .clicked()
+                                {
+                                    self.sp[i] = (self.sp[i] + step).clamp(lo, hi);
+                                    self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+                                }
+
+                                if !unit.is_empty() {
+                                    ui.add_sized([30.0, 26.0], egui::Label::new(RichText::new(unit).monospace().size(12.5).color(C_MUTED)));
+                                }
+                            });
                         });
+                    }
                 }
             }
         });
@@ -1972,21 +1981,23 @@ impl eframe::App for HeavenJoApp {
 
         // ==================== 3. SINGLE RIGHT DOCKED DETAILS INSPECTOR (UE5 / ISAAC SIM) ====================
         if self.show_inspector {
+            let max_insp_w = (ctx.screen_rect().width() * 0.48).clamp(360.0, 560.0);
+            self.inspector_width = self.inspector_width.clamp(316.0, max_insp_w);
+            let panel_w = self.inspector_width;
+
             let insp_frame = egui::Frame::none()
                 .fill(C_PANEL_BG)
                 .stroke(Stroke::new(1.0_f32, C_BORDER))
                 .inner_margin(Margin::ZERO);
-            egui::SidePanel::right("inspector_panel")
-                .resizable(true)
-                .default_width(356.0)
-                .min_width(316.0)
-                .max_width(480.0)
+            let panel_resp = egui::SidePanel::right("inspector_panel")
+                .resizable(false)
+                .exact_width(panel_w)
                 .frame(insp_frame)
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
 
                     // Flat 34px 2-Tab Bar with 2px bottom accent underline
-                    let tab_w = ui.available_width() * 0.5;
+                    let tab_w = (panel_w * 0.5).floor();
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         for (tab, zh, en) in [
@@ -2014,7 +2025,12 @@ impl eframe::App for HeavenJoApp {
                         }
                     });
 
-                    egui::ScrollArea::vertical().show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("inspector_main_scroll")
+                        .auto_shrink([false, false])
+                        .max_width(panel_w)
+                        .show(ui, |ui| {
+                        ui.set_max_width(panel_w);
                         ui.spacing_mut().item_spacing.y = 0.0;
 
                         match self.inspector_tab {
@@ -2065,8 +2081,8 @@ impl eframe::App for HeavenJoApp {
                                 });
                                 if self.sec_vision && self.show_vision {
                                     egui::Frame::none().inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
-                                        let avail = ui.available_width();
-                                        let w_img = ((avail - 10.0) * 0.5).max(110.0);
+                                        let avail = (ui.available_width() - 2.0).max(200.0);
+                                        let w_img = ((avail - 10.0) * 0.5).floor().max(95.0);
                                         let h_img = (w_img * 0.75).min(130.0);
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 10.0;
@@ -2175,6 +2191,36 @@ impl eframe::App for HeavenJoApp {
                             }
                         }
                     });
+                });
+
+            // Dedicated rock-solid left-edge splitter handle (1:1 cursor tracking, ZERO jelly bounce!)
+            let prect = panel_resp.response.rect;
+            let handle_rect = Rect::from_min_size(
+                Pos2::new(prect.left() - 6.0, prect.top()),
+                Vec2::new(12.0, prect.height()),
+            );
+            egui::Area::new(egui::Id::new("inspector_splitter_area"))
+                .order(egui::Order::Foreground)
+                .movable(false)
+                .constrain(false)
+                .interactable(true)
+                .fixed_pos(handle_rect.min)
+                .show(ctx, |ui| {
+                    ui.set_min_size(handle_rect.size());
+                    let resp = ui
+                        .interact(handle_rect, egui::Id::new("inspector_splitter_drag"), Sense::drag())
+                        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
+                    if resp.hovered() || resp.dragged() {
+                        ui.painter().line_segment(
+                            [Pos2::new(prect.left(), prect.top()), Pos2::new(prect.left(), prect.bottom())],
+                            Stroke::new(2.0_f32, C_ACCENT),
+                        );
+                    }
+                    if resp.dragged() {
+                        if let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) {
+                            self.inspector_width = (ctx.screen_rect().right() - pos.x).clamp(316.0, max_insp_w);
+                        }
+                    }
                 });
         }
 
