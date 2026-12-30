@@ -616,13 +616,10 @@ impl HeavenJoApp {
             return;
         };
         let py = find_python_exe();
-        let af = if self.airframe == "iris" { "iris" } else { "x500" };
         match Command::new(&py)
             .arg(&script)
             .arg("--url")
             .arg("udpin:0.0.0.0:14540")
-            .arg("--airframe")
-            .arg(af)
             .spawn()
         {
             Ok(child) => {
@@ -791,13 +788,29 @@ impl HeavenJoApp {
     }
 
     fn step_simulation(&mut self, dt_wall: f64) {
+        // Always keep MAVLink UDP heartbeats & SITL TCP listener responsive even while paused!
         if !self.running {
+            match self.backend_mode {
+                BackendMode::MavlinkSoftPx4 => {
+                    self.last_mav_cmd = self.mav_server.poll(&self.quad.state);
+                    // Auto-resume physics if an external script arms the drone
+                    if self.last_mav_cmd.2 {
+                        self.running = true;
+                    }
+                }
+                BackendMode::Wsl2Px4Sitl => {
+                    self.hil_bridge.accept_if_pending();
+                }
+                BackendMode::ManualSoftPx4 => {}
+            }
             return;
         }
         let dt_phys = 0.004;
         match self.backend_mode {
             BackendMode::Wsl2Px4Sitl => {
-                for _ in 0..4 {
+                // During PX4 boot (rx_count == 0), pump 1 monotonic HIL_SENSOR step per frame until lockstep engages
+                let max_iters = if self.hil_bridge.rx_count > 0 { 4 } else { 1 };
+                for _ in 0..max_iters {
                     let (u, armed, ok) = self.hil_bridge.exchange_step(&self.quad.state);
                     if !ok {
                         break;

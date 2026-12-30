@@ -351,15 +351,23 @@ impl VirtualPX4Server {
 
     pub fn poll(&mut self, state: &QuadState) -> (ControlMode, [f64; 5], bool) {
         let now = Instant::now();
+        // If no client packet arrived recently, revert target to default 127.0.0.1:14540
+        // so a newly started script always receives heartbeats!
+        if !self.client_connected() {
+            self.client_addr = format!("127.0.0.1:{}", self.default_client_port).parse().unwrap();
+        }
         let mut rx_buf = [0u8; 2048];
         let mut incoming = Vec::new();
         if let Some(ref s) = self.sock {
-            for _ in 0..64 {
+            for _ in 0..128 {
                 match s.recv_from(&mut rx_buf) {
                     Ok((n, addr)) => {
                         self.client_addr = addr;
                         incoming.extend(self.parser.feed(&rx_buf[..n]));
                     }
+                    // On Windows Winsock, sending UDP before client binds queues WSAECONNRESET (10054).
+                    // Must drain & continue instead of breaking, otherwise real packets behind it get skipped!
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => continue,
                     Err(_) => break,
                 }
             }
@@ -583,8 +591,8 @@ impl VirtualPX4Server {
             }
             self.send_msg(MSG_ATTITUDE_QUATERNION, &aq);
 
-            // ODOMETRY (232 bytes: time_usec, x,y,z, q[4], vx,vy,vz, w[3], cov[21], cov[21], frames...)
-            let mut od = [0u8; 232];
+            // ODOMETRY (233 bytes: time_usec, x,y,z, q[4], vx,vy,vz, w[3], cov[21], cov[21], frames, reset_cnt, est_type, quality)
+            let mut od = [0u8; 233];
             od[0..8].copy_from_slice(&t_us.to_le_bytes());
             od[8..12].copy_from_slice(&(state.pos_ned[0] as f32).to_le_bytes());
             od[12..16].copy_from_slice(&(state.pos_ned[1] as f32).to_le_bytes());
@@ -602,8 +610,9 @@ impl VirtualPX4Server {
             od[144..148].copy_from_slice(&f32::NAN.to_le_bytes());
             od[228] = 1; // MAV_FRAME_LOCAL_NED
             od[229] = 12; // MAV_FRAME_BODY_FRD
-            od[230] = 3; // MAV_ESTIMATOR_TYPE_VISION
-            od[231] = 100;
+            od[230] = 0; // reset_counter
+            od[231] = 3; // MAV_ESTIMATOR_TYPE_VISION
+            od[232] = 100; // quality
             self.send_msg(MSG_ODOMETRY, &od);
         }
     }
@@ -624,7 +633,8 @@ pub struct PX4HilBridge {
     wsl_child: Option<Child>,
     parser: MavlinkParser,
     seq: u8,
-    last_gps_sim_t: f64,
+    lockstep_time_us: u64,
+    last_gps_time_us: u64,
 }
 
 impl PX4HilBridge {
@@ -641,7 +651,8 @@ impl PX4HilBridge {
             wsl_child: None,
             parser: MavlinkParser::default(),
             seq: 0,
-            last_gps_sim_t: -1.0,
+            lockstep_time_us: 0,
+            last_gps_time_us: 0,
         }
     }
 
@@ -675,11 +686,13 @@ impl PX4HilBridge {
             if let Ok((s, addr)) = l.accept() {
                 let _ = s.set_nodelay(true);
                 // Short timeout keeps Desktop Studio at 120 FPS even while PX4 SITL boots
-                let _ = s.set_read_timeout(Some(Duration::from_millis(4)));
+                let _ = s.set_read_timeout(Some(Duration::from_millis(8)));
                 self.stream = Some(s);
                 self.connected = true;
                 self.peer_label = format!("{addr}");
-                self.last_gps_sim_t = -1.0;
+                self.lockstep_time_us = 0;
+                self.last_gps_time_us = 0;
+                self.rx_count = 0;
                 return true;
             }
         }
@@ -711,16 +724,18 @@ impl PX4HilBridge {
             .spawn();
     }
 
-    /// Probe WSL2 availability, detected Windows host IP, and PX4 SITL binary path.
+    /// Probe WSL2 availability, networking mode (mirrored vs nat), and PX4 SITL binary path.
     pub fn check_wsl2_env(px4_dir_wsl: &str) -> Result<String, String> {
         let probe = format!(
-            "HOST_IP=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}'); \
+            "NET_MODE=$(wslinfo --networking-mode 2>/dev/null || echo nat); \
+             if [ \"$NET_MODE\" = \"mirrored\" ]; then SIM_HOST=127.0.0.1; \
+             else SIM_HOST=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}'); fi; \
              if [ -x {dir}/build/px4_sitl_default/bin/px4 ]; then \
-               echo \"OK|PX4_READY|HOST=$HOST_IP\"; \
+               echo \"OK|PX4_READY|MODE=$NET_MODE HOST=$SIM_HOST\"; \
              elif [ -d {dir} ]; then \
-               echo \"WARN|DIR_NO_BUILD|HOST=$HOST_IP\"; \
+               echo \"WARN|DIR_NO_BUILD|MODE=$NET_MODE HOST=$SIM_HOST\"; \
              else \
-               echo \"WARN|DIR_NOT_FOUND|HOST=$HOST_IP\"; \
+               echo \"WARN|DIR_NOT_FOUND|MODE=$NET_MODE HOST=$SIM_HOST\"; \
              fi",
             dir = px4_dir_wsl.trim()
         );
@@ -745,8 +760,13 @@ impl PX4HilBridge {
             return (self.last_motor_cmd, false, false);
         }
 
+        // PX4 simulator_mavlink REQUIRES strictly monotonic time_usec during boot & lockstep!
+        // Never send duplicate t_us=0 while PX4 EKF2 is still initializing.
+        let desired_us = (state.sim_time * 1e6).round() as u64;
+        self.lockstep_time_us = (self.lockstep_time_us + 4000).max(desired_us);
+        let t_us = self.lockstep_time_us;
+
         // Build HIL_SENSOR (65 bytes)
-        let t_us = (state.sim_time * 1e6) as u64;
         let r = quat_to_rotmat(state.quat_frd_to_ned);
         let mag = mat3_t_mul_v3(&r, MAG_FIELD_NED_GAUSS);
         let alt_msl = DEFAULT_HOME_ALT_M - state.pos_ned[2];
@@ -770,8 +790,8 @@ impl PX4HilBridge {
         let mut out_bytes = pack_mavlink_v2(&mut self.seq, 1, 1, MSG_HIL_SENSOR, &sp);
 
         // Build HIL_GPS at 10 Hz (39 bytes)
-        if self.last_gps_sim_t < 0.0 || (state.sim_time - self.last_gps_sim_t) >= 0.099 {
-            self.last_gps_sim_t = state.sim_time;
+        if self.last_gps_time_us == 0 || t_us.saturating_sub(self.last_gps_time_us) >= 100_000 {
+            self.last_gps_time_us = t_us;
             let lat_deg = DEFAULT_HOME_LAT_DEG + (state.pos_ned[0] / EARTH_RADIUS_M).to_degrees();
             let lon_deg = DEFAULT_HOME_LON_DEG
                 + (state.pos_ned[1] / (EARTH_RADIUS_M * DEFAULT_HOME_LAT_DEG.to_radians().cos())).to_degrees();
@@ -836,20 +856,21 @@ impl PX4HilBridge {
 
     pub fn launch_wsl2_px4_sitl(&mut self, px4_dir_wsl: &str) -> Result<String, String> {
         self.stop_wsl_process();
-        // Auto-detect WSL2 networking mode: prefer 127.0.0.1 (mirrored), fallback to Windows host gateway IP (NAT).
+        // Use wslinfo --networking-mode (zero dummy TCP probe!) so we never poison port 4560 accept()!
         let port = self.tcp_port;
         let bash_cmd = format!(
             "cd {dir} && \
              if [ ! -x build/px4_sitl_default/bin/px4 ]; then echo 'PX4 binary not built yet'; exit 2; fi; \
-             SIM_HOST=127.0.0.1; \
-             if ! (echo >/dev/tcp/127.0.0.1/{port}) 2>/dev/null; then \
-               GW=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}'); \
-               if [ -n \"$GW\" ]; then SIM_HOST=\"$GW\"; fi; \
+             NET_MODE=$(wslinfo --networking-mode 2>/dev/null || echo nat); \
+             if [ \"$NET_MODE\" = \"mirrored\" ]; then \
+               SIM_HOST=127.0.0.1; \
+             else \
+               SIM_HOST=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}'); \
+               [ -z \"$SIM_HOST\" ] && SIM_HOST=127.0.0.1; \
              fi; \
              PX4_SIM_MODEL=none_iris PX4_SIM_HOSTNAME=\"$SIM_HOST\" \
              ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS",
-            dir = px4_dir_wsl.trim(),
-            port = port
+            dir = px4_dir_wsl.trim()
         );
         match Command::new("wsl.exe").args(["--", "bash", "-lc", &bash_cmd]).spawn() {
             Ok(child) => {
