@@ -70,7 +70,8 @@ STRINGS: Dict[str, Tuple[str, str]] = {
     "cam_chase": ("尾随视角", "Chase"),
     "cam_fpv": ("机载第一视角", "FPV"),
     "btn_focus": ("聚焦飞机", "Focus"),
-    "chk_collision": ("碰撞体", "Collision"),
+    "chk_collision": ("碰撞体", "ColBox"),
+    "chk_crash": ("真实撞机", "Crash Physics"),
     "viewport_hint": (
         "左键旋转 · 右键平移 · 滚轮缩放 · 双击聚焦 · WASD/RF/QE 试飞",
         "L-Drag Orbit · R-Drag Pan · Scroll Zoom · Dbl-Click Focus · WASD/RF/QE Fly",
@@ -98,6 +99,7 @@ STRINGS: Dict[str, Tuple[str, str]] = {
     "hud_col": ("状态", "State"),
     "hud_clear": ("安全", "CLEAR"),
     "hud_hit": ("碰撞", "HIT"),
+    "hud_crashed": ("已撞机(请重置)", "CRASHED (Reset)"),
     "hud_ground": ("地面待命", "GROUND"),
     "hud_bat": ("电压", "Bat"),
     "hud_fps": ("帧率", "FPS"),

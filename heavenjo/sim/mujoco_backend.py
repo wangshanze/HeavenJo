@@ -97,20 +97,44 @@ class MuJoCoVisualBackend:
 
     def check_collision(self, ignore_floor: bool = True) -> Tuple[bool, List[str]]:
         """Check whether the drone collision envelope intersects any scene obstacle."""
+        contacts = self.get_collision_contacts(ignore_floor=ignore_floor)
+        return len(contacts) > 0, [c["obstacle"] for c in contacts]
+
+    def get_collision_contacts(self, ignore_floor: bool = True) -> List[Dict[str, object]]:
+        """Return exact collision contacts (works for mocap-vs-mocap obstacles & static walls)."""
         if self.drone_col_geom_id < 0:
-            return False, []
-        hits: List[str] = []
-        for i in range(self.mj_data.ncon):
-            con = self.mj_data.contact[i]
-            g1, g2 = int(con.geom1), int(con.geom2)
-            if g1 == self.drone_col_geom_id or g2 == self.drone_col_geom_id:
-                other = g2 if g1 == self.drone_col_geom_id else g1
-                name = mujoco.mj_id2name(self.mj_model, mujoco.mjtObj.mjOBJ_GEOM, other) or f"geom_{other}"
-                if ignore_floor and name == "floor":
-                    continue
-                if float(con.dist) < 0.0:
-                    hits.append(name)
-        return len(hits) > 0, hits
+            return []
+        contacts: List[Dict[str, object]] = []
+        fromto = np.zeros(6, dtype=np.float64)
+        for gid in self.obstacle_geom_ids:
+            name = mujoco.mj_id2name(self.mj_model, mujoco.mjtObj.mjOBJ_GEOM, gid) or f"geom_{gid}"
+            if ignore_floor and name == "floor":
+                continue
+            dist = float(
+                mujoco.mj_geomDistance(self.mj_model, self.mj_data, self.drone_col_geom_id, gid, 0.05, fromto)
+            )
+            if dist >= 0.0:
+                continue
+            # When penetrating (dist < 0), fromto[3:6] - fromto[0:3] points OUTWARD from obstacle -> drone
+            n_mj = fromto[3:6] - fromto[0:3]
+            n_ned = mujoco_to_ned_pos(n_mj)
+            norm = float(np.linalg.norm(n_ned))
+            if norm > 1e-9:
+                n_ned /= norm
+            else:
+                # Fallback: direction from obstacle geom center to drone center
+                d_mj = self.mj_data.geom_xpos[self.drone_col_geom_id] - self.mj_data.geom_xpos[gid]
+                n_ned = mujoco_to_ned_pos(d_mj)
+                n2 = float(np.linalg.norm(n_ned))
+                n_ned = n_ned / n2 if n2 > 1e-9 else np.array([-1.0, 0.0, 0.0], dtype=np.float64)
+            contacts.append(
+                {
+                    "obstacle": name,
+                    "normal_ned": n_ned,
+                    "penetration_m": -dist,
+                }
+            )
+        return contacts
 
     def min_obstacle_distance(self, max_dist: float = 10.0, ignore_floor: bool = True) -> Tuple[float, str]:
         """Exact signed distance (m) from drone collision envelope to nearest obstacle."""

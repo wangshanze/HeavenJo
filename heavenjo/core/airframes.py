@@ -244,7 +244,7 @@ def make_x500_spec() -> AirframeSpec:
         quad_drag_coeff=(0.02, 0.02, 0.04),
         collision_radius=0.34,
         collision_half_height=0.14,
-        landing_gear_height=0.24,
+        landing_gear_height=0.08,  # Matches hb_x500_leg.stl visual bottom (-0.0788m below CoM)
         rotors=[
             RotorSpec(pos_frd=(+0.174, +0.174, -0.06), spin_dir=+1, ca_km=+0.05),
             RotorSpec(pos_frd=(-0.174, -0.174, -0.06), spin_dir=+1, ca_km=+0.05),

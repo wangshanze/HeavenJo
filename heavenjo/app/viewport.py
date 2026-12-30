@@ -240,7 +240,7 @@ class MuJoCoViewportWidget(QWidget):
             for i, line in enumerate(self._hud_lines):
                 if i == 0:
                     painter.setPen(QColor("#79c0ff"))
-                elif "HIT" in line or "碰撞" in line:
+                elif any(k in line for k in ("HIT", "CRASHED", "碰撞", "已撞机")):
                     painter.setPen(QColor("#ff7b72"))
                 else:
                     painter.setPen(QColor("#e6edf3"))

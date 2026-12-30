@@ -520,6 +520,10 @@ class HeavenJoMainWindow(QMainWindow):
         self.chk_collision.toggled.connect(self.viewport.set_show_collision)
         cam_h.addWidget(self.chk_collision)
 
+        self.chk_crash = QCheckBox()
+        self.chk_crash.setChecked(True)  # Real physical bounce + crash fall enabled by default!
+        cam_h.addWidget(self.chk_crash)
+
         center_v.addWidget(cam_bar)
         self.splitter.addWidget(center_box)
 
@@ -664,6 +668,7 @@ class HeavenJoMainWindow(QMainWindow):
             btn.setText(t(cam_keys[mode]))
         self.btn_focus.setText(t("btn_focus"))
         self.chk_collision.setText(t("chk_collision"))
+        self.chk_crash.setText(t("chk_crash"))
         self.viewport.set_footer_hint(t("viewport_hint"))
 
         self.grp_vision.setTitle(t("grp_vision").replace("&", "&&"))
@@ -875,6 +880,7 @@ class HeavenJoMainWindow(QMainWindow):
 
     def _on_quick_takeoff(self) -> None:
         self._manual_landing = False
+        self.quad.state.crashed = False
         if self._backend_mode == BackendMode.MAVLINK_SOFT_PX4:
             p = self.quad.state.pos_ned
             self.mav_server.armed = True
@@ -1037,13 +1043,32 @@ class HeavenJoMainWindow(QMainWindow):
 
         st = self.quad.state
         self.backend.sync_pose(st.pos_ned, st.quat_frd_to_ned)
-        self.viewport.set_drone_pose_mj(ned_to_mujoco_pos(st.pos_ned), st.euler_rpy[2])
-        collided, hits = self.backend.check_collision(ignore_floor=True)
+        contacts = self.backend.get_collision_contacts(ignore_floor=True)
+        collided = len(contacts) > 0
+        hits = [str(c["obstacle"]) for c in contacts]
 
-        # Update HUD
+        # Real physical collision bounce + crash disarm (just like Gazebo / real flight!)
+        if collided and self.chk_crash.isChecked():
+            primary = max(contacts, key=lambda c: float(c["penetration_m"]))
+            self.quad.apply_collision_impulse(
+                normal_ned=primary["normal_ned"],
+                penetration_m=float(primary["penetration_m"]),
+                restitution=0.35,
+                crash_disarm=True,
+            )
+            if self._backend_mode == BackendMode.MAVLINK_SOFT_PX4:
+                self.mav_server.armed = False
+                self.mav_server.fsm = FlightFSM.DISARMED
+            st = self.quad.state
+            self.backend.sync_pose(st.pos_ned, st.quat_frd_to_ned)
+
+        self.viewport.set_drone_pose_mj(ned_to_mujoco_pos(st.pos_ned), st.euler_rpy[2])
+
+        # Update HUD (display true AGL height above ground = 0.00m when landed!)
         t = self.i18n.tr
         r, p, y = (math.degrees(a) for a in st.euler_rpy)
         spd = float(np.linalg.norm(st.vel_ned))
+        agl = max(0.0, -float(st.pos_ned[2]) - self.spec.landing_gear_height)
         if self._backend_mode == BackendMode.WSL2_PX4_SITL:
             link_str = f"WSL2 SITL ({self.hil_bridge.peer_label})"
         elif self._backend_mode == BackendMode.MAVLINK_SOFT_PX4:
@@ -1051,7 +1076,9 @@ class HeavenJoMainWindow(QMainWindow):
         else:
             link_str = f"SoftPX4 [{self._control_mode.value.upper()}]"
 
-        if collided:
+        if st.crashed:
+            state_str = f"{t('hud_crashed')}" + (f" [{hits[0]}]" if hits else "")
+        elif collided:
             state_str = f"{t('hud_hit')} ({hits[0]})"
         elif not st.armed:
             state_str = t("hud_ground")
@@ -1062,7 +1089,7 @@ class HeavenJoMainWindow(QMainWindow):
             f"HeavenJo | {self.spec.name.upper()} | {self._speed_mult}× | {self._fps_ema:4.1f} {t('hud_fps')}",
             f"{t('hud_link')}: {link_str}",
             f"{t('hud_pos')}: [{st.pos_ned[0]:+6.2f}, {st.pos_ned[1]:+6.2f}, {st.pos_ned[2]:+6.2f}] m",
-            f"{t('hud_vel')}: {spd:5.2f} m/s | {t('hud_alt')}: {-st.pos_ned[2]:5.2f} m",
+            f"{t('hud_vel')}: {spd:5.2f} m/s | {t('hud_alt')}: {agl:5.2f} m",
             f"{t('hud_rpy')}: [{r:+6.1f}, {p:+6.1f}, {y:+6.1f}] deg",
             f"{t('hud_col')}: {state_str} | {t('hud_bat')}: {st.battery_voltage:.1f}V",
         ]
@@ -1104,7 +1131,7 @@ class HeavenJoMainWindow(QMainWindow):
         self._t_buf.append(st.sim_time)
         self._pos_buf[0].append(st.pos_ned[0])
         self._pos_buf[1].append(st.pos_ned[1])
-        self._pos_buf[2].append(-st.pos_ned[2])
+        self._pos_buf[2].append(max(0.0, -float(st.pos_ned[2]) - self.spec.landing_gear_height))
         self._rpy_buf[0].append(roll_d)
         self._rpy_buf[1].append(pitch_d)
         self._rpy_buf[2].append(yaw_d)

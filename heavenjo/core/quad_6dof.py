@@ -45,6 +45,7 @@ class QuadState:
     sim_time: float = 0.0
     armed: bool = True
     on_ground: bool = False
+    crashed: bool = False
 
     def copy(self) -> "QuadState":
         return QuadState(
@@ -60,6 +61,7 @@ class QuadState:
             sim_time=self.sim_time,
             armed=self.armed,
             on_ground=self.on_ground,
+            crashed=self.crashed,
         )
 
     @property
@@ -401,11 +403,17 @@ class Quad6DoF:
         if p_new[2] >= ground_pd:
             p_new[2] = ground_pd
             if v_new[2] > 0.0:
-                v_new[2] = 0.0
-            # Ground friction damps horizontal sliding and attitude roll/pitch when resting
-            v_new[0] *= math.exp(-15.0 * dt)
-            v_new[1] *= math.exp(-15.0 * dt)
-            w_new *= math.exp(-20.0 * dt)
+                # Slight bounce if crashing hard onto floor, otherwise clean touchdown
+                v_new[2] = -0.18 * v_new[2] if (s.crashed and v_new[2] > 1.2) else 0.0
+            # Ground friction damps horizontal sliding and spin
+            v_new[0] *= math.exp(-12.0 * dt)
+            v_new[1] *= math.exp(-12.0 * dt)
+            w_new *= math.exp(-18.0 * dt)
+            # When resting upright & not crashed, settle cleanly on landing skids
+            if not s.crashed and not s.armed:
+                r_g, p_g, y_g = quat_to_euler(q_new)
+                from .frames import euler_to_quat
+                q_new = euler_to_quat(r_g * math.exp(-15.0 * dt), p_g * math.exp(-15.0 * dt), y_g)
             on_ground = True
 
         # Compute instantaneous NED acceleration & IMU specific force (for HIL_SENSOR)
@@ -444,8 +452,57 @@ class Quad6DoF:
             sim_time=s.sim_time + dt,
             armed=s.armed,
             on_ground=on_ground,
+            crashed=s.crashed,
         )
         return self.state.copy()
+
+    def apply_collision_impulse(
+        self,
+        normal_ned: np.ndarray,
+        penetration_m: float = 0.02,
+        restitution: float = 0.35,
+        crash_disarm: bool = True,
+    ) -> None:
+        """Apply realistic physical collision bounce, tumble spin, and optional crash disarm."""
+        s = self.state
+        n = np.asarray(normal_ned, dtype=np.float64)
+        norm = float(np.linalg.norm(n))
+        if norm < 1e-9:
+            n = np.array([-1.0, 0.0, 0.0], dtype=np.float64)
+        else:
+            n = n / norm
+
+        # 1. Push drone cleanly outside the obstacle surface (prevents tunneling)
+        s.pos_ned = s.pos_ned + n * (max(float(penetration_m), 0.0) + 0.02)
+
+        # 2. Reflect inward velocity with restitution and tangential friction
+        v_n = float(np.dot(s.vel_ned, n))
+        impact_speed = max(-v_n, float(np.linalg.norm(s.vel_ned)), 0.8)
+        if v_n < 0.0:
+            v_tang = s.vel_ned - v_n * n
+            s.vel_ned = 0.55 * v_tang - (restitution * v_n) * n
+        else:
+            # Ensure gentle outward separation impulse even at low hover brush speed
+            s.vel_ned = 0.6 * s.vel_ned + 0.5 * n
+
+        # 3. Inject realistic off-center prop-strike tumble angular velocity
+        if not s.crashed:
+            R_b2n = quat_to_rotmat(s.quat_frd_to_ned)
+            n_body = R_b2n.T @ n
+            # Cross impact normal with body Z + slight asymmetry -> natural flip away from obstacle
+            tumble_axis = np.cross(n_body, np.array([0.0, 0.0, 1.0]))
+            tn = float(np.linalg.norm(tumble_axis))
+            if tn > 1e-6:
+                tumble_axis /= tn
+            else:
+                tumble_axis = np.array([1.0, 0.5, 0.0]) / math.sqrt(1.25)
+            spin_mag = float(np.clip(2.2 * impact_speed, 3.0, 10.0))
+            s.omega_frd = s.omega_frd + spin_mag * tumble_axis + np.array([0.0, 0.0, 1.5])
+
+        # 4. Crash disarm cuts motor commands so drone tumbles & falls realistically
+        if crash_disarm:
+            s.armed = False
+            s.crashed = True
 
     def get_noisy_sensors(self) -> Dict[str, np.ndarray]:
         """Return IMU + Odometry measurements (adds configured Gaussian noise if enabled)."""
