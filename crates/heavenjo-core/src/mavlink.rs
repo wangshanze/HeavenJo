@@ -635,6 +635,7 @@ pub struct PX4HilBridge {
     seq: u8,
     lockstep_time_us: u64,
     last_gps_time_us: u64,
+    rng_state: u64,
 }
 
 impl PX4HilBridge {
@@ -653,7 +654,24 @@ impl PX4HilBridge {
             seq: 0,
             lockstep_time_us: 0,
             last_gps_time_us: 0,
+            rng_state: 0x9E37_79B9_7F4A_7C15,
         }
+    }
+
+    #[inline]
+    fn next_noise(&mut self, sigma: f64) -> f64 {
+        // Fast xorshift64* -> approximate zero-mean triangular/Gaussian noise (prevents PX4 stuck-sensor fault)
+        let mut s = 0.0;
+        for _ in 0..3 {
+            let mut x = self.rng_state;
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            self.rng_state = x;
+            let u = ((x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+            s += u - 0.5;
+        }
+        s * sigma * 2.0
     }
 
     pub fn start(&mut self) -> std::io::Result<()> {
@@ -766,24 +784,35 @@ impl PX4HilBridge {
         self.lockstep_time_us = (self.lockstep_time_us + 4000).max(desired_us);
         let t_us = self.lockstep_time_us;
 
-        // Build HIL_SENSOR (65 bytes)
+        // Build HIL_SENSOR (65 bytes) with tiny realistic IMU/Mag/Baro noise so PX4 EKF2 fuses cleanly
         let r = quat_to_rotmat(state.quat_frd_to_ned);
         let mag = mat3_t_mul_v3(&r, MAG_FIELD_NED_GAUSS);
         let alt_msl = DEFAULT_HOME_ALT_M - state.pos_ned[2];
         let pressure = 1013.25 * (1.0 - 2.25577e-5 * alt_msl).powf(5.25588);
 
+        let ax = (state.imu_accel_frd[0] + self.next_noise(0.01)) as f32;
+        let ay = (state.imu_accel_frd[1] + self.next_noise(0.01)) as f32;
+        let az = (state.imu_accel_frd[2] + self.next_noise(0.01)) as f32;
+        let gx = (state.omega_frd[0] + self.next_noise(0.0005)) as f32;
+        let gy = (state.omega_frd[1] + self.next_noise(0.0005)) as f32;
+        let gz = (state.omega_frd[2] + self.next_noise(0.0005)) as f32;
+        let mx = (mag[0] + self.next_noise(0.001)) as f32;
+        let my = (mag[1] + self.next_noise(0.001)) as f32;
+        let mz = (mag[2] + self.next_noise(0.001)) as f32;
+        let pres = (pressure + self.next_noise(0.01)) as f32;
+
         let mut sp = [0u8; 65];
         sp[0..8].copy_from_slice(&t_us.to_le_bytes());
-        sp[8..12].copy_from_slice(&(state.imu_accel_frd[0] as f32).to_le_bytes());
-        sp[12..16].copy_from_slice(&(state.imu_accel_frd[1] as f32).to_le_bytes());
-        sp[16..20].copy_from_slice(&(state.imu_accel_frd[2] as f32).to_le_bytes());
-        sp[20..24].copy_from_slice(&(state.omega_frd[0] as f32).to_le_bytes());
-        sp[24..28].copy_from_slice(&(state.omega_frd[1] as f32).to_le_bytes());
-        sp[28..32].copy_from_slice(&(state.omega_frd[2] as f32).to_le_bytes());
-        sp[32..36].copy_from_slice(&(mag[0] as f32).to_le_bytes());
-        sp[36..40].copy_from_slice(&(mag[1] as f32).to_le_bytes());
-        sp[40..44].copy_from_slice(&(mag[2] as f32).to_le_bytes());
-        sp[44..48].copy_from_slice(&(pressure as f32).to_le_bytes());
+        sp[8..12].copy_from_slice(&ax.to_le_bytes());
+        sp[12..16].copy_from_slice(&ay.to_le_bytes());
+        sp[16..20].copy_from_slice(&az.to_le_bytes());
+        sp[20..24].copy_from_slice(&gx.to_le_bytes());
+        sp[24..28].copy_from_slice(&gy.to_le_bytes());
+        sp[28..32].copy_from_slice(&gz.to_le_bytes());
+        sp[32..36].copy_from_slice(&mx.to_le_bytes());
+        sp[36..40].copy_from_slice(&my.to_le_bytes());
+        sp[40..44].copy_from_slice(&mz.to_le_bytes());
+        sp[44..48].copy_from_slice(&pres.to_le_bytes());
         sp[52..56].copy_from_slice(&(alt_msl as f32).to_le_bytes());
         sp[56..60].copy_from_slice(&25.0_f32.to_le_bytes());
         sp[60..64].copy_from_slice(&0x1FFF_u32.to_le_bytes());
