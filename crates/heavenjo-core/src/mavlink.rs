@@ -374,10 +374,22 @@ impl VirtualPX4Server {
         self.client_addr = format!("127.0.0.1:{}", self.default_client_port).parse().unwrap();
         self.rx_packets = 0;
         self.last_rx = None;
-        let s = UdpSocket::bind(("0.0.0.0", self.server_port))?;
-        s.set_nonblocking(true)?;
-        self.sock = Some(s);
-        Ok(())
+        let mut last_err = None;
+        for attempt in 0..10 {
+            match UdpSocket::bind(("0.0.0.0", self.server_port)) {
+                Ok(s) => {
+                    s.set_nonblocking(true)?;
+                    self.sock = Some(s);
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && attempt < 9 => {
+                    last_err = Some(e);
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrInUse, "UDP port in use")))
     }
 
     pub fn stop(&mut self) {
@@ -870,12 +882,24 @@ impl PX4HilBridge {
         if self.listener.is_some() {
             return Ok(());
         }
-        let l = TcpListener::bind(("0.0.0.0", self.tcp_port))?;
-        l.set_nonblocking(true)?;
-        self.listener = Some(l);
-        self.connected = false;
-        self.peer_label = format!("Waiting TCP :{}", self.tcp_port);
-        Ok(())
+        let mut last_err = None;
+        for attempt in 0..8 {
+            match TcpListener::bind(("0.0.0.0", self.tcp_port)) {
+                Ok(l) => {
+                    l.set_nonblocking(true)?;
+                    self.listener = Some(l);
+                    self.connected = false;
+                    self.peer_label = format!("Waiting TCP :{}", self.tcp_port);
+                    return Ok(());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && attempt < 7 => {
+                    last_err = Some(e);
+                    std::thread::sleep(Duration::from_millis(60));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| std::io::Error::new(std::io::ErrorKind::AddrInUse, "TCP port in use")))
     }
 
     pub fn stop(&mut self) {

@@ -1,55 +1,99 @@
 # HeavenJo
 
-**HeavenJo: Accelerate Your Aerial Simulation — Native Rust + MuJoCo Quadrotor Engine for RL, VLA, and PX4 Sim2Real.**
+**HeavenJo: Unified Rust Core + Python Research API — High-Speed Quadrotor Platform for RL, World Models, and PX4 Sim-to-Real.**
 
 > *"Made in MuJoCo. Accelerated beyond real-time."*  
-> **“造于 MuJoCo，加速超越实时。”**
+> **“一个 Rust 仿真内核，一套 Python 科研接口，一个可视化桌面程序。”**
 
 ---
 
-## Architecture (v0.2 Native Rust Engine)
+## Unified Architecture (`v0.2.0`)
 
-- **Native Rust Core (`crates/heavenjo-core`)**: Official PX4-aligned 6-DoF rigid-body & asymmetric motor dynamics (`x500` `4001_gz_x500` & `iris` `10015_gazebo-classic_iris`), 1:1 PX4 cascaded SoftPX4 controller (`POS / VEL / ATT / CTBR / MOTOR`), Rayon parallel batch simulation, pure-Rust MAVLink v2 UDP `:14540` Virtual PX4 server, and TCP `:4560` WSL2 PX4 SITL lockstep bridge.
-- **Zero-Copy MuJoCo GPU Renderer (`crates/heavenjo-sim`)**: ABI-exact C shim directly loading `mujoco.dll` at runtime; renders 3D scenes straight onto the native OpenGL framebuffer with zero CPU pixel copy + exact `mj_geomDistance` collision detection (mocap-vs-mocap + static walls) + resize-safe linear metric FPV depth.
-- **Native 120–144 FPS Desktop Studio (`crates/heavenjo-studio` → `HeavenJo.exe`)**: Built with `eframe/egui` + `egui_plot` + native OpenGL (`glow`). Clean 中文 / English UI, 3-way Flight Control Source (`Manual Soft PX4` / `Python MAVLink :14540` / `WSL2 PX4 SITL :4560`), real physical crash bounce & disarm, horizon-leveled Chase camera, and smooth mouse Orbit/Pan/Zoom + WASD/RF/QE flight.
-- **Native Python RL / VLA / JEPA Bindings (`crates/heavenjo-py` → `import heavenjo_rs`)**: PyO3 + Rayon extension giving Python/PyTorch/Gymnasium scripts **100×–1000× real-time** simulation speed with zero ROS and zero Gazebo.
+```text
+        Python Research API (heavenjo)          HeavenJo Studio (HeavenJo.exe)
+        ──────────────────────────────          ──────────────────────────────
+        Gymnasium (HeavenJoEnv)                 3D HiDPI 4xMSAA MuJoCo Viewport
+        Vectorized RL (HeavenJoVecEnv)          Scene & Adaptive XML Import
+        World Models / PyTorch Export           Manual / MAV / WSL2 SITL Modes
+        Custom Algorithms & Rewards             Onboard FPV RGB & D435i Depth
+        Pure-pymavlink Client                   Real-time Plots & Console Log
+                     │                                        │
+                     │ PyO3 + Contiguous NumPy (GIL-free)     │ Native Rust
+                     ▼                                        ▼
+        ┌────────────────────────────────────────────────────────────────────┐
+        │                  HeavenJo Rust Core (heavenjo-core)                │
+        │  6DoF RK4 · Motor Lag · Compliant Ground · SoftPX4 · 3-Layer CTBR  │
+        │  Canonical Airframes · Sensor Saturation · Domain Randomization    │
+        │  Rayon CPU Batch Sim · Virtual PX4 UDP · PID-Owned PX4 SITL Bridge │
+        └────────────────────────────────────────────────────────────────────┘
+```
+
+- **Single Authoritative Physics Kernel (`crates/heavenjo-core`)**: All 6-DoF rigid-body RK4 dynamics, motor lag, aerodynamics, compliant landing-gear contact & crash detection, SoftPX4 cascaded control (`POS / VEL / ATT / CTBR / CTBR_NORM / MOTOR`), 3-layer CTBR thrust mapping, hardware-realistic `±16g / ±2000°/s` sensor saturation, domain randomization, and canonical PX4 airframe presets (`x500` `4001_gz_x500` & `iris` `10015_gazebo-classic_iris`) live exclusively in Rust Core.
+- **Zero Silent Fallback**: `heavenjo` requires the compiled `heavenjo_rs` extension and raises `ImportError` if absent—guaranteeing bit-exact parity across RL training, Studio visualization, and PX4 SITL validation.
+- **Decoupled MuJoCo Visual & Collision Backend**: MuJoCo renders 3D/FPV RGB/D435i metric depth and evaluates exact obstacle distances via `mj_forward` only—never double-integrating drone physics.
+- **Detailed Design Docs**: See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
-## Quick Start
+## Three Operating Modes
 
-### 1. Launch Native Rust Desktop Studio (`HeavenJo.exe`)
-```powershell
-cargo run --release -p heavenjo-studio
-```
-Or build the standalone native binary (`dist/HeavenJo.exe` + `mujoco.dll` + `assets/`):
-```powershell
-cargo build --release -p heavenjo-studio
-```
-
-### 2. High-Speed Python RL / JEPA Bindings (`heavenjo_rs`)
-```powershell
-maturin develop --release -m crates/heavenjo-py/Cargo.toml
-```
+### Mode A: High-Speed Headless Research (RL & World Models — CPU Multi-Threaded)
 
 ```python
-import heavenjo_rs
+from heavenjo import GRAVITY, HeavenJoEnv, HeavenJoVecEnv, DomainRandConfig
+import numpy as np
 
-# Single quadrotor (>1,000x real-time on 1 CPU core!)
-sim = heavenjo_rs.RustQuadSim("x500")
-sim.reset([0.0, 0.0, -1.5], hover_init=True, armed=True)
-state_13d = sim.step([2.0, 0.0, 0.0, 0.0], mode="velocity")
+# 1. Single-env Gymnasium API (no GUI, no MAVLink, no WSL2)
+env = HeavenJoEnv(airframe="x500", control_mode="ctbr", physics_hz=250, control_hz=50)
+obs, info = env.reset()
+obs, reward, terminated, truncated, info = env.step(np.array([GRAVITY, 0.0, 0.0, 0.0]))
 
-# Multi-threaded Rayon batch simulator (millions of physics steps/sec!)
-vec = heavenjo_rs.RustBatchQuadSim(256, airframe="x500")
-vec.reset_all([0.0, 0.0, -1.5], hover_init=True)
-states = vec.step_batch([[2.0, 0.0, 0.0, 0.0]] * 256, mode="velocity")
+# 2. High-throughput Rayon CPU parallel batch simulator (contiguous NumPy, GIL-free)
+vec = HeavenJoVecEnv(
+    num_envs=1024,
+    airframe="x500",
+    control_mode="ctbr",
+    physics_hz=250,
+    control_hz=50,
+    domain_rand=DomainRandConfig(enabled=True, mass_scale_range=(0.85, 1.15)),
+)
+vec.reset_all()
+res = vec.step_batch(np.tile([GRAVITY, 0.0, 0.0, 0.0], (1024, 1)))
+# Separated Ground Truth (res.ground_truth) vs Sensor Observation (res.observations, res.imu)
 ```
 
-### 3. Universal `pymavlink` Offboard Control (Sim / WSL2 SITL / Real PX4)
-Switch HeavenJo Studio to **② Python MAVLink (`UDP :14540`)** (or **③ WSL2 PX4 SITL (`TCP :4560`)**), then run:
+Run the included Mode A benchmark example:
+```powershell
+python examples/03_vec_env_rl_benchmark.py
+```
+
+### Mode B: Interactive Visualization & Algorithm Debugging (`HeavenJo.exe`)
+
+Launch the standalone Windows desktop Studio (or `cargo run --release -p heavenjo-studio`):
+- Switch to **MAV** (`Virtual PX4 UDP :14540`) and click **演示飞行 / Run Demo**, or run your own pure-`pymavlink` script:
 ```powershell
 python examples/02_mavlink_offboard_demo.py --url udpin:0.0.0.0:14540
+```
+
+### Mode C: High-Fidelity Official PX4 SITL Validation (`WSL2 · TCP :4560`)
+
+Switch Studio to **SITL** and click **启动 WSL2 PX4 / Launch PX4** (PID/PGID-owned isolated PX4 instance, zero global `pkill`), then connect identical pure-`pymavlink` offboard code over UDP `:14540`.
+
+---
+
+## Installation & Development
+
+```powershell
+# Install Python wheels (after building or from release artifacts)
+pip install dist/heavenjo_rs-0.2.0-cp310-cp310-win_amd64.whl dist/heavenjo-0.2.0-py3-none-any.whl
+
+# Or build from source
+maturin develop --release -m crates/heavenjo-py/Cargo.toml
+pip install --no-deps -e .
+
+# Run Rust & Python automated test suites
+cargo test -p heavenjo-core --release
+pytest -v tests/
 ```
 
 ---
