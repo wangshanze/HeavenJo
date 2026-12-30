@@ -1,0 +1,265 @@
+//! Official PX4-Autopilot airframe presets (`x500` 4001_gz_x500 & `iris` 10015_gazebo-classic_iris).
+
+use crate::frames::{Vec3, GRAVITY};
+use crate::thrust_mapper::ThrustMapperConfig;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct RotorSpec {
+    pub pos_frd: Vec3,
+    pub spin_dir: f64, // +1.0 CCW (+Z FRD yaw), -1.0 CW (-Z FRD yaw)
+    pub ca_km: f64,    // PX4 Control Allocation KM
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct BatteryConfig {
+    pub enabled: bool,
+    pub cells: u8,
+    pub full_voltage: f64,
+    pub nominal_voltage: f64,
+    pub empty_voltage: f64,
+    pub capacity_mah: f64,
+    pub internal_resistance_ohm: f64,
+    pub hover_current_a: f64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PX4Gains {
+    // Position loop
+    pub mpc_xy_p: f64,
+    pub mpc_z_p: f64,
+    pub mpc_xy_vel_max: f64,
+    pub mpc_z_vel_max_up: f64,
+    pub mpc_z_vel_max_dn: f64,
+    // Velocity loop
+    pub mpc_xy_vel_p_acc: f64,
+    pub mpc_xy_vel_i_acc: f64,
+    pub mpc_xy_vel_d_acc: f64,
+    pub mpc_z_vel_p_acc: f64,
+    pub mpc_z_vel_i_acc: f64,
+    pub mpc_z_vel_d_acc: f64,
+    pub mpc_tiltmax_air_deg: f64,
+    pub mpc_thr_min: f64,
+    pub mpc_thr_max: f64,
+    // Attitude loop
+    pub mc_roll_p: f64,
+    pub mc_pitch_p: f64,
+    pub mc_yaw_p: f64,
+    pub mc_yaw_weight: f64,
+    pub mc_rollrate_max_deg: f64,
+    pub mc_pitchrate_max_deg: f64,
+    pub mc_yawrate_max_deg: f64,
+    // Rate loop
+    pub mc_rollrate_p: f64,
+    pub mc_rollrate_i: f64,
+    pub mc_rollrate_d: f64,
+    pub mc_rr_int_lim: f64,
+    pub mc_pitchrate_p: f64,
+    pub mc_pitchrate_i: f64,
+    pub mc_pitchrate_d: f64,
+    pub mc_pr_int_lim: f64,
+    pub mc_yawrate_p: f64,
+    pub mc_yawrate_i: f64,
+    pub mc_yawrate_d: f64,
+    pub mc_yr_int_lim: f64,
+    pub dgyro_cutoff_hz: f64,
+}
+
+impl Default for PX4Gains {
+    fn default() -> Self {
+        Self {
+            mpc_xy_p: 0.95,
+            mpc_z_p: 1.0,
+            mpc_xy_vel_max: 12.0,
+            mpc_z_vel_max_up: 3.0,
+            mpc_z_vel_max_dn: 1.5,
+            mpc_xy_vel_p_acc: 1.8,
+            mpc_xy_vel_i_acc: 0.4,
+            mpc_xy_vel_d_acc: 0.2,
+            mpc_z_vel_p_acc: 4.0,
+            mpc_z_vel_i_acc: 2.0,
+            mpc_z_vel_d_acc: 0.0,
+            mpc_tiltmax_air_deg: 45.0,
+            mpc_thr_min: 0.12,
+            mpc_thr_max: 1.0,
+            mc_roll_p: 6.5,
+            mc_pitch_p: 6.5,
+            mc_yaw_p: 2.8,
+            mc_yaw_weight: 0.4,
+            mc_rollrate_max_deg: 220.0,
+            mc_pitchrate_max_deg: 220.0,
+            mc_yawrate_max_deg: 200.0,
+            mc_rollrate_p: 0.15,
+            mc_rollrate_i: 0.20,
+            mc_rollrate_d: 0.003,
+            mc_rr_int_lim: 0.30,
+            mc_pitchrate_p: 0.15,
+            mc_pitchrate_i: 0.20,
+            mc_pitchrate_d: 0.003,
+            mc_pr_int_lim: 0.30,
+            mc_yawrate_p: 0.20,
+            mc_yawrate_i: 0.10,
+            mc_yawrate_d: 0.0,
+            mc_yr_int_lim: 0.30,
+            dgyro_cutoff_hz: 30.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AirframeSpec {
+    pub name: String,
+    pub px4_airframe_id: String,
+    pub mass: f64,
+    pub inertia_diag: Vec3,
+    pub motor_constant: f64,
+    pub moment_constant: f64,
+    pub max_rot_velocity: f64,
+    pub idle_rot_velocity: f64,
+    pub time_constant_up: f64,
+    pub time_constant_down: f64,
+    pub rotor_drag_coeff: f64,
+    pub rolling_moment_coeff: f64,
+    pub linear_drag_coeff: Vec3,
+    pub quad_drag_coeff: Vec3,
+    pub collision_radius: f64,
+    pub landing_gear_height: f64,
+    pub rotors: [RotorSpec; 4],
+    pub gains: PX4Gains,
+    pub battery: BatteryConfig,
+}
+
+impl AirframeSpec {
+    pub fn max_specific_thrust(&self) -> f64 {
+        4.0 * self.motor_constant * self.max_rot_velocity * self.max_rot_velocity / self.mass
+    }
+
+    pub fn hover_rot_velocity(&self) -> f64 {
+        ((self.mass * GRAVITY) / (4.0 * self.motor_constant)).max(0.0).sqrt()
+    }
+
+    pub fn hover_throttle(&self) -> f64 {
+        let span = (self.max_rot_velocity - self.idle_rot_velocity).max(1e-6);
+        ((self.hover_rot_velocity() - self.idle_rot_velocity) / span).clamp(0.05, 0.95)
+    }
+
+    pub fn make_thrust_mapper_config(&self) -> ThrustMapperConfig {
+        let nom_v = if self.battery.enabled { self.battery.nominal_voltage } else { 0.0 };
+        ThrustMapperConfig::from_motor_params(
+            self.mass,
+            self.motor_constant,
+            self.idle_rot_velocity,
+            self.max_rot_velocity,
+            self.gains.mc_rollrate_max_deg,
+            self.gains.mc_pitchrate_max_deg,
+            self.gains.mc_yawrate_max_deg,
+            nom_v,
+        )
+    }
+
+    pub fn x500() -> Self {
+        let m_base = 2.0_f64;
+        let m_rotor = 0.016076923076923075_f64;
+        let mass = m_base + 4.0 * m_rotor;
+        let ixx = 0.02166666666666667 + 4.0 * m_rotor * (0.174 * 0.174 + 0.06 * 0.06);
+        let iyy = ixx;
+        let izz = 0.04000000000000001 + 4.0 * m_rotor * (0.174 * 0.174 + 0.174 * 0.174);
+        Self {
+            name: "x500".to_string(),
+            px4_airframe_id: "4001_gz_x500".to_string(),
+            mass,
+            inertia_diag: [ixx, iyy, izz],
+            motor_constant: 8.54858e-6,
+            moment_constant: 0.016,
+            max_rot_velocity: 1000.0,
+            idle_rot_velocity: 150.0,
+            time_constant_up: 0.0125,
+            time_constant_down: 0.025,
+            rotor_drag_coeff: 8.06428e-5,
+            rolling_moment_coeff: 1.0e-6,
+            linear_drag_coeff: [0.05, 0.05, 0.08],
+            quad_drag_coeff: [0.02, 0.02, 0.04],
+            collision_radius: 0.34,
+            landing_gear_height: 0.08,
+            rotors: [
+                RotorSpec { pos_frd: [0.174, 0.174, -0.06], spin_dir: 1.0, ca_km: 0.05 },
+                RotorSpec { pos_frd: [-0.174, -0.174, -0.06], spin_dir: 1.0, ca_km: 0.05 },
+                RotorSpec { pos_frd: [0.174, -0.174, -0.06], spin_dir: -1.0, ca_km: -0.05 },
+                RotorSpec { pos_frd: [-0.174, 0.174, -0.06], spin_dir: -1.0, ca_km: -0.05 },
+            ],
+            gains: PX4Gains::default(),
+            battery: BatteryConfig {
+                enabled: false,
+                cells: 4,
+                full_voltage: 16.8,
+                nominal_voltage: 14.8,
+                empty_voltage: 14.0,
+                capacity_mah: 4300.0,
+                internal_resistance_ohm: 0.025,
+                hover_current_a: 20.0,
+            },
+        }
+    }
+
+    pub fn iris() -> Self {
+        let m_rotor = 0.005_f64;
+        let mass = 1.5 + 0.015 + 4.0 * m_rotor;
+        let pts = [
+            [0.13, 0.22, -0.023],
+            [-0.13, -0.20, -0.023],
+            [0.13, -0.22, -0.023],
+            [-0.13, 0.20, -0.023],
+        ];
+        let mut ixx = 0.029125;
+        let mut iyy = 0.029125;
+        let mut izz = 0.055225;
+        for p in pts {
+            ixx += m_rotor * (p[1] * p[1] + p[2] * p[2]);
+            iyy += m_rotor * (p[0] * p[0] + p[2] * p[2]);
+            izz += m_rotor * (p[0] * p[0] + p[1] * p[1]);
+        }
+        Self {
+            name: "iris".to_string(),
+            px4_airframe_id: "10015_gazebo-classic_iris".to_string(),
+            mass,
+            inertia_diag: [ixx, iyy, izz],
+            motor_constant: 5.84e-6,
+            moment_constant: 0.06,
+            max_rot_velocity: 1100.0,
+            idle_rot_velocity: 100.0,
+            time_constant_up: 0.0125,
+            time_constant_down: 0.025,
+            rotor_drag_coeff: 1.75e-4,
+            rolling_moment_coeff: 1.0e-6,
+            linear_drag_coeff: [0.04, 0.04, 0.06],
+            quad_drag_coeff: [0.015, 0.015, 0.03],
+            collision_radius: 0.31,
+            landing_gear_height: 0.12,
+            rotors: [
+                RotorSpec { pos_frd: pts[0], spin_dir: 1.0, ca_km: 0.05 },
+                RotorSpec { pos_frd: pts[1], spin_dir: 1.0, ca_km: 0.05 },
+                RotorSpec { pos_frd: pts[2], spin_dir: -1.0, ca_km: -0.05 },
+                RotorSpec { pos_frd: pts[3], spin_dir: -1.0, ca_km: -0.05 },
+            ],
+            gains: PX4Gains::default(),
+            battery: BatteryConfig {
+                enabled: false,
+                cells: 3,
+                full_voltage: 12.6,
+                nominal_voltage: 11.1,
+                empty_voltage: 10.5,
+                capacity_mah: 3500.0,
+                internal_resistance_ohm: 0.020,
+                hover_current_a: 15.0,
+            },
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "x500" => Some(Self::x500()),
+            "iris" => Some(Self::iris()),
+            _ => None,
+        }
+    }
+}

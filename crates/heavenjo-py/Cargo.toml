@@ -1,0 +1,13 @@
+[package]
+name = "heavenjo-py"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "heavenjo_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+heavenjo-core = { path = "../heavenjo-core" }
+pyo3 = { version = "0.22", features = ["extension-module"] }

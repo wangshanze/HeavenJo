@@ -1,0 +1,224 @@
+//! Safe Rust wrapper over HeavenJo's ABI-exact MuJoCo 3.x C shim.
+
+pub mod composer;
+
+use std::ffi::{CStr, CString};
+use std::os::raw::{c_char, c_double, c_float, c_int, c_uchar};
+use std::path::PathBuf;
+
+use heavenjo_core::frames::{mujoco_to_ned_pos, ned_to_mujoco_pos, ned_to_mujoco_quat, Quat, Vec3};
+
+#[repr(C)]
+struct HjMjSim {
+    _private: [u8; 0],
+}
+
+extern "C" {
+    fn hj_mj_init_library(dll_path: *const c_char) -> c_int;
+    fn hj_mj_load_file(xml_path: *const c_char, err_buf: *mut c_char, err_len: c_int) -> *mut HjMjSim;
+    fn hj_mj_free_gl(sim: *mut HjMjSim);
+    fn hj_mj_free(sim: *mut HjMjSim);
+    fn hj_mj_sync_pose(sim: *mut HjMjSim, pos_mj: *const c_double, quat_mj: *const c_double);
+    fn hj_mj_get_collision(
+        sim: *mut HjMjSim,
+        ignore_floor: c_int,
+        out_normal_mj: *mut c_double,
+        out_pen_m: *mut c_double,
+        out_name: *mut c_char,
+        out_name_len: c_int,
+    ) -> c_int;
+    fn hj_mj_gl_render_viewport(
+        sim: *mut HjMjSim,
+        left: c_int,
+        bottom: c_int,
+        width: c_int,
+        height: c_int,
+        cam_mode: c_int,
+        lookat: *const c_double,
+        dist: c_double,
+        az_deg: c_double,
+        el_deg: c_double,
+        show_collision: c_int,
+    );
+    fn hj_mj_gl_render_fpv(
+        sim: *mut HjMjSim,
+        width: c_int,
+        height: c_int,
+        out_rgb_topdown: *mut c_uchar,
+        out_depth_m_topdown: *mut c_float,
+        max_depth_m: c_float,
+    ) -> c_int;
+}
+
+pub fn locate_mujoco_dll() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("MUJOCO_DLL_PATH") {
+        let pb = PathBuf::from(p);
+        if pb.exists() {
+            return Some(pb);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let p = dir.join("mujoco.dll");
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    let candidates = [
+        r"D:\ProgramData\anaconda3\envs_dir\drones\Lib\site-packages\mujoco\mujoco.dll",
+        r"C:\ProgramData\anaconda3\Lib\site-packages\mujoco\mujoco.dll",
+    ];
+    for c in candidates {
+        let pb = PathBuf::from(c);
+        if pb.exists() {
+            return Some(pb);
+        }
+    }
+    None
+}
+
+pub fn ensure_mujoco_loaded() -> Result<(), String> {
+    let dll = locate_mujoco_dll().ok_or_else(|| {
+        "mujoco.dll not found. Place mujoco.dll next to HeavenJo.exe or set MUJOCO_DLL_PATH.".to_string()
+    })?;
+    let cstr = CString::new(dll.to_string_lossy().as_ref()).map_err(|e| e.to_string())?;
+    let ok = unsafe { hj_mj_init_library(cstr.as_ptr()) };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(format!("Failed to load MuJoCo DLL from {}", dll.display()))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct CollisionHit {
+    pub obstacle: String,
+    pub normal_ned: Vec3,
+    pub penetration_m: f64,
+}
+
+pub struct MujocoSim {
+    ptr: *mut HjMjSim,
+    temp_xml: PathBuf,
+}
+
+// Accessed only under mutex from main/GL thread in Studio
+unsafe impl Send for MujocoSim {}
+
+impl MujocoSim {
+    pub fn load(scene: &str, airframe: &str) -> Result<Self, String> {
+        ensure_mujoco_loaded()?;
+        let tmp_xml = composer::compose_to_temp_xml(scene, airframe)?;
+        let clean = tmp_xml.to_string_lossy().replace('\\', "/");
+        let c_xml = CString::new(clean).map_err(|e| e.to_string())?;
+        let mut err = [0u8; 512];
+        let ptr = unsafe { hj_mj_load_file(c_xml.as_ptr(), err.as_mut_ptr() as *mut c_char, err.len() as c_int) };
+        if ptr.is_null() {
+            let msg = unsafe { CStr::from_ptr(err.as_ptr() as *const c_char) }
+                .to_string_lossy()
+                .to_string();
+            return Err(format!("MuJoCo failed to compile XML: {msg}"));
+        }
+        Ok(Self { ptr, temp_xml: tmp_xml })
+    }
+
+    #[inline]
+    pub fn sync_pose_ned(&mut self, pos_ned: Vec3, quat_frd_to_ned: Quat) {
+        let pmj = ned_to_mujoco_pos(pos_ned);
+        let qmj = ned_to_mujoco_quat(quat_frd_to_ned);
+        unsafe { hj_mj_sync_pose(self.ptr, pmj.as_ptr(), qmj.as_ptr()) };
+    }
+
+    pub fn get_collision(&self, ignore_floor: bool) -> Option<CollisionHit> {
+        let mut n_mj = [0.0_f64; 3];
+        let mut pen = 0.0_f64;
+        let mut name_buf = [0u8; 128];
+        let hit = unsafe {
+            hj_mj_get_collision(
+                self.ptr,
+                if ignore_floor { 1 } else { 0 },
+                n_mj.as_mut_ptr(),
+                &mut pen,
+                name_buf.as_mut_ptr() as *mut c_char,
+                name_buf.len() as c_int,
+            )
+        };
+        if hit != 0 {
+            let obstacle = unsafe { CStr::from_ptr(name_buf.as_ptr() as *const c_char) }
+                .to_string_lossy()
+                .to_string();
+            Some(CollisionHit {
+                obstacle,
+                normal_ned: mujoco_to_ned_pos(n_mj),
+                penetration_m: pen,
+            })
+        } else {
+            None
+        }
+    }
+
+    /// Render 3D scene DIRECTLY into the active OpenGL framebuffer (zero CPU pixel copy!).
+    #[allow(clippy::too_many_arguments)]
+    pub fn gl_render_viewport(
+        &mut self,
+        left: i32,
+        bottom: i32,
+        width: i32,
+        height: i32,
+        cam_mode: i32,
+        lookat: Vec3,
+        dist: f64,
+        az_deg: f64,
+        el_deg: f64,
+        show_collision: bool,
+    ) {
+        unsafe {
+            hj_mj_gl_render_viewport(
+                self.ptr,
+                left,
+                bottom,
+                width,
+                height,
+                cam_mode,
+                lookat.as_ptr(),
+                dist,
+                az_deg,
+                el_deg,
+                if show_collision { 1 } else { 0 },
+            );
+        }
+    }
+
+    /// Render compact offscreen FPV RGB + linear metric depth on the SAME OpenGL context (<0.4ms).
+    pub fn gl_render_fpv(&mut self, width: usize, height: usize, max_depth_m: f32) -> Option<(Vec<u8>, Vec<f32>)> {
+        let mut rgb = vec![0u8; width * height * 3];
+        let mut depth = vec![0.0_f32; width * height];
+        let ok = unsafe {
+            hj_mj_gl_render_fpv(
+                self.ptr,
+                width as c_int,
+                height as c_int,
+                rgb.as_mut_ptr(),
+                depth.as_mut_ptr(),
+                max_depth_m,
+            )
+        };
+        if ok != 0 {
+            Some((rgb, depth))
+        } else {
+            None
+        }
+    }
+
+    pub fn free_gl(&mut self) {
+        unsafe { hj_mj_free_gl(self.ptr) };
+    }
+}
+
+impl Drop for MujocoSim {
+    fn drop(&mut self) {
+        unsafe { hj_mj_free(self.ptr) };
+        let _ = std::fs::remove_file(&self.temp_xml);
+    }
+}
