@@ -14,11 +14,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="HeavenJo Desktop Studio")
     parser.add_argument("--airframe", default="x500", choices=["x500", "iris"])
     parser.add_argument("--scene", default="slalom_tilted_gap")
+    parser.add_argument("--lang", default="dual", choices=["dual", "zh", "en"])
     args, qt_args = parser.parse_known_args()
 
     app = QApplication([sys.argv[0]] + qt_args)
     app.setApplicationName("HeavenJo")
-    win = HeavenJoMainWindow(airframe=args.airframe, scene=args.scene)
+    win = HeavenJoMainWindow(airframe=args.airframe, scene=args.scene, lang=args.lang)
     win.show()
     sys.exit(app.exec())
 
