@@ -1,9 +1,30 @@
-# HeavenJo
+<p align="center">
+  <img src="assets/icons/heavenjo-icon-squircle-1024.png" alt="HeavenJo" width="120" />
+</p>
 
-**HeavenJo: Unified Rust Core + Python Research API — High-Speed Quadrotor Platform for RL, World Models, and PX4 Sim-to-Real.**
+<h1 align="center">HeavenJo</h1>
 
-> *"Made in MuJoCo. Accelerated beyond real-time."*  
-> **“一个 Rust 仿真内核，一套 Python 科研接口，一个可视化桌面程序。”**
+<p align="center">
+  <strong>Made in MuJoCo. Accelerated beyond real-time.</strong>
+</p>
+
+<p align="center">
+  <strong>One Rust Simulation Core. One Python Research API. One Native Visual Studio.</strong><br/>
+  High-speed, high-fidelity quadrotor simulation platform for RL, World Models, autonomous flight, and PX4 Sim-to-Real.<br/>
+  <sub>一个 Rust 仿真内核，一套 Python 科研接口，一个可视化桌面程序。</sub>
+</p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/release-v0.2.0-2F7CF6?style=flat-square" alt="Release v0.2.0" />
+  <img src="https://img.shields.io/badge/core-Rust_1.8x-DEA584?style=flat-square&logo=rust&logoColor=white" alt="Rust Core" />
+  <img src="https://img.shields.io/badge/python-3.10+-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/license-MIT-3FB950?style=flat-square" alt="MIT License" />
+  <br/>
+  <img src="https://img.shields.io/badge/Windows-Native_Studio-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" />
+  <img src="https://img.shields.io/badge/WSL2-PX4_SITL-FCC624?style=flat-square&logo=linux&logoColor=black" alt="WSL2 PX4 SITL" />
+  <img src="https://img.shields.io/badge/MuJoCo-HiDPI_4xMSAA-4B5563?style=flat-square" alt="MuJoCo" />
+  <img src="https://img.shields.io/badge/PyO3-NumPy_Batch_RL-A78BFA?style=flat-square" alt="PyO3 Batch RL" />
+</p>
 
 ---
 

@@ -32,6 +32,51 @@ use heavenjo_sim::composer::{detect_xml_kind, XmlKind};
 use heavenjo_sim::MujocoSim;
 use i18n::Lang;
 
+// ==================== Embedded Application Icon (`assets/icons/heavenjo.ico`) ====================
+const APP_ICO_BYTES: &[u8] = include_bytes!("../../../assets/icons/heavenjo.ico");
+
+/// Extract a PNG-encoded RGBA frame from an ICO buffer (picks exact `preferred_size`,
+/// falling back to the largest embedded PNG frame).
+fn decode_ico_png_rgba(ico: &[u8], preferred_size: u32) -> Option<(u32, u32, Vec<u8>)> {
+    if ico.len() < 6 {
+        return None;
+    }
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let mut best: Option<(u32, &[u8])> = None;
+    for i in 0..count {
+        let base = 6 + i * 16;
+        if base + 16 > ico.len() {
+            break;
+        }
+        let w = if ico[base] == 0 { 256 } else { ico[base] as u32 };
+        let sz = u32::from_le_bytes([ico[base + 8], ico[base + 9], ico[base + 10], ico[base + 11]]) as usize;
+        let off = u32::from_le_bytes([ico[base + 12], ico[base + 13], ico[base + 14], ico[base + 15]]) as usize;
+        if off + sz > ico.len() || sz < 8 {
+            continue;
+        }
+        let slice = &ico[off..off + sz];
+        if &slice[..8] != b"\x89PNG\r\n\x1a\n" {
+            continue;
+        }
+        if w == preferred_size {
+            best = Some((w, slice));
+            break;
+        }
+        if best.map_or(true, |(bw, _)| w > bw) {
+            best = Some((w, slice));
+        }
+    }
+    let (_, png_slice) = best?;
+    let img = image::load_from_memory_with_format(png_slice, image::ImageFormat::Png).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    Some((w, h, img.into_raw()))
+}
+
+fn load_window_icon() -> Option<egui::IconData> {
+    let (width, height, rgba) = decode_ico_png_rgba(APP_ICO_BYTES, 256)?;
+    Some(egui::IconData { rgba, width, height })
+}
+
 // ==================== UE5 / NVIDIA Isaac Sim Neutral Matte Charcoal Tokens ====================
 const C_BG_DEEP: Color32 = Color32::from_rgb(21, 21, 21); // #151515
 const C_BAR_BG: Color32 = Color32::from_rgb(29, 29, 29); // #1D1D1D
@@ -315,6 +360,7 @@ struct HeavenJoApp {
     chase_yaw: f64,
 
     // GPU textures
+    brand_tex: Option<TextureHandle>,
     vp_tex: Option<TextureHandle>,
     fpv_tex: Option<TextureHandle>,
     depth_tex: Option<TextureHandle>,
@@ -361,6 +407,12 @@ impl HeavenJoApp {
             if mj_opt.is_some() { LogLevel::Ok } else { LogLevel::Err },
             format!("[Studio] {status_msg}"),
         );
+
+        let brand_tex = decode_ico_png_rgba(APP_ICO_BYTES, 64).map(|(w, h, rgba)| {
+            let img = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            cc.egui_ctx
+                .load_texture("heavenjo_brand_icon", img, TextureOptions::LINEAR)
+        });
 
         let now = Instant::now();
         let init_mj = ned_to_mujoco_pos(quad.state.pos_ned);
@@ -409,6 +461,7 @@ impl HeavenJoApp {
             cam_el: -22.0,
             chase_lookat: [init_mj[0], init_mj[1], init_mj[2] + 0.18],
             chase_yaw: 0.0,
+            brand_tex,
             vp_tex: None,
             fpv_tex: None,
             depth_tex: None,
@@ -1792,6 +1845,9 @@ impl eframe::App for HeavenJoApp {
             .frame(top_frame)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
+                    if let Some(ref tex) = self.brand_tex {
+                        ui.add(egui::Image::new((tex.id(), Vec2::splat(22.0))));
+                    }
                     ui.label(RichText::new("HeavenJo").size(15.5).strong().color(C_TEXT_HI));
                     ui.add_space(4.0);
 
@@ -2462,11 +2518,15 @@ impl eframe::App for HeavenJoApp {
 }
 
 fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("HeavenJo — Native Rust MuJoCo Quadrotor Studio")
+        .with_inner_size([1440.0, 860.0])
+        .with_min_inner_size([1020.0, 640.0]);
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("HeavenJo — Native Rust MuJoCo Quadrotor Studio")
-            .with_inner_size([1440.0, 860.0])
-            .with_min_inner_size([1020.0, 640.0]),
+        viewport,
         depth_buffer: 24,
         multisampling: 4,
         ..Default::default()
