@@ -222,6 +222,7 @@ impl FlightFsm {
 }
 
 pub struct VirtualPX4Server {
+    pub default_client_port: u16,
     pub client_addr: SocketAddr,
     pub server_port: u16,
     pub offboard_timeout: Duration,
@@ -233,6 +234,7 @@ pub struct VirtualPX4Server {
     pub offboard_mode: ControlMode,
     pub offboard_action: [f64; 5],
     pub rx_packets: u64,
+    pub last_rx: Option<Instant>,
     sock: Option<UdpSocket>,
     parser: MavlinkParser,
     seq: u8,
@@ -246,6 +248,7 @@ impl VirtualPX4Server {
     pub fn new(client_port: u16, server_port: u16) -> Self {
         let now = Instant::now();
         Self {
+            default_client_port: client_port,
             client_addr: format!("127.0.0.1:{client_port}").parse().unwrap(),
             server_port,
             offboard_timeout: Duration::from_millis(500),
@@ -257,6 +260,7 @@ impl VirtualPX4Server {
             offboard_mode: ControlMode::Position,
             offboard_action: [1.0, 0.0, -1.5, 0.0, 0.0],
             rx_packets: 0,
+            last_rx: None,
             sock: None,
             parser: MavlinkParser::default(),
             seq: 0,
@@ -271,10 +275,56 @@ impl VirtualPX4Server {
         self.sock.is_some()
     }
 
+    pub fn client_connected(&self) -> bool {
+        self.last_rx
+            .map(|t| t.elapsed() < Duration::from_secs(3))
+            .unwrap_or(false)
+    }
+
+    pub fn target_summary(&self) -> String {
+        if !self.armed || self.fsm == FlightFsm::Disarmed {
+            return "—".to_string();
+        }
+        match self.fsm {
+            FlightFsm::Takeoff => format!(
+                "TAKEOFF [{:+.2}, {:+.2}, {:+.2}]",
+                self.takeoff_target_ned[0], self.takeoff_target_ned[1], self.takeoff_target_ned[2]
+            ),
+            FlightFsm::Land => "LAND Vz +0.60 m/s".to_string(),
+            FlightFsm::Hold => format!(
+                "HOLD [{:+.2}, {:+.2}, {:+.2}]",
+                self.hold_pos_ned[0], self.hold_pos_ned[1], self.hold_pos_ned[2]
+            ),
+            FlightFsm::Offboard => match self.offboard_mode {
+                ControlMode::Position => format!(
+                    "POS [{:+.2}, {:+.2}, {:+.2}]",
+                    self.offboard_action[0], self.offboard_action[1], self.offboard_action[2]
+                ),
+                ControlMode::Velocity => format!(
+                    "VEL [{:+.2}, {:+.2}, {:+.2}]",
+                    self.offboard_action[0], self.offboard_action[1], self.offboard_action[2]
+                ),
+                ControlMode::Attitude => format!("ATT thr={:.2}", self.offboard_action[0]),
+                ControlMode::CtbrNorm | ControlMode::Ctbr => format!(
+                    "CTBR thr={:.2} ω=[{:+.2},{:+.2},{:+.2}]",
+                    self.offboard_action[0],
+                    self.offboard_action[1],
+                    self.offboard_action[2],
+                    self.offboard_action[3]
+                ),
+                _ => "MOTOR".to_string(),
+            },
+            FlightFsm::Disarmed => "—".to_string(),
+        }
+    }
+
     pub fn start(&mut self) -> std::io::Result<()> {
         if self.sock.is_some() {
             return Ok(());
         }
+        self.client_addr = format!("127.0.0.1:{}", self.default_client_port).parse().unwrap();
+        self.rx_packets = 0;
+        self.last_rx = None;
         let s = UdpSocket::bind(("0.0.0.0", self.server_port))?;
         s.set_nonblocking(true)?;
         self.sock = Some(s);
@@ -316,6 +366,7 @@ impl VirtualPX4Server {
         }
         for frame in incoming {
             self.rx_packets += 1;
+            self.last_rx = Some(now);
             self.handle_frame(&frame, state, now);
         }
 
@@ -623,15 +674,70 @@ impl PX4HilBridge {
         if let Some(ref l) = self.listener {
             if let Ok((s, addr)) = l.accept() {
                 let _ = s.set_nodelay(true);
-                let _ = s.set_read_timeout(Some(Duration::from_millis(25)));
+                // Short timeout keeps Desktop Studio at 120 FPS even while PX4 SITL boots
+                let _ = s.set_read_timeout(Some(Duration::from_millis(4)));
                 self.stream = Some(s);
                 self.connected = true;
-                self.peer_label = format!("PX4 SITL {addr}");
+                self.peer_label = format!("{addr}");
                 self.last_gps_sim_t = -1.0;
                 return true;
             }
         }
         false
+    }
+
+    pub fn is_wsl_running(&mut self) -> bool {
+        if let Some(ref mut c) = self.wsl_child {
+            match c.try_wait() {
+                Ok(Some(_)) => {
+                    self.wsl_child = None;
+                    false
+                }
+                Ok(None) => true,
+                Err(_) => false,
+            }
+        } else {
+            false
+        }
+    }
+
+    pub fn stop_wsl_process(&mut self) {
+        if let Some(mut c) = self.wsl_child.take() {
+            let _ = c.kill();
+        }
+        // Clean up any detached px4 sitl process inside WSL2
+        let _ = Command::new("wsl.exe")
+            .args(["--", "bash", "-lc", "pkill -f 'build/px4_sitl_default/bin/px4' >/dev/null 2>&1 || true"])
+            .spawn();
+    }
+
+    /// Probe WSL2 availability, detected Windows host IP, and PX4 SITL binary path.
+    pub fn check_wsl2_env(px4_dir_wsl: &str) -> Result<String, String> {
+        let probe = format!(
+            "HOST_IP=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}'); \
+             if [ -x {dir}/build/px4_sitl_default/bin/px4 ]; then \
+               echo \"OK|PX4_READY|HOST=$HOST_IP\"; \
+             elif [ -d {dir} ]; then \
+               echo \"WARN|DIR_NO_BUILD|HOST=$HOST_IP\"; \
+             else \
+               echo \"WARN|DIR_NOT_FOUND|HOST=$HOST_IP\"; \
+             fi",
+            dir = px4_dir_wsl.trim()
+        );
+        let out = Command::new("wsl.exe")
+            .args(["--", "bash", "-lc", &probe])
+            .output()
+            .map_err(|e| format!("wsl.exe unavailable: {e}"))?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                "WSL2 not installed or stopped".to_string()
+            } else {
+                err
+            });
+        }
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok(s)
     }
 
     pub fn exchange_step(&mut self, state: &QuadState) -> ([f64; 4], bool, bool) {
@@ -729,19 +835,169 @@ impl PX4HilBridge {
     }
 
     pub fn launch_wsl2_px4_sitl(&mut self, px4_dir_wsl: &str) -> Result<String, String> {
+        self.stop_wsl_process();
+        // Auto-detect WSL2 networking mode: prefer 127.0.0.1 (mirrored), fallback to Windows host gateway IP (NAT).
+        let port = self.tcp_port;
         let bash_cmd = format!(
-            "cd {} && if [ -x build/px4_sitl_default/bin/px4 ]; then \
-             PX4_SIM_MODEL=none_iris PX4_SIM_HOSTNAME=127.0.0.1 \
-             ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS; \
-             else echo 'PX4 binary not found'; exit 2; fi",
-            px4_dir_wsl
+            "cd {dir} && \
+             if [ ! -x build/px4_sitl_default/bin/px4 ]; then echo 'PX4 binary not built yet'; exit 2; fi; \
+             SIM_HOST=127.0.0.1; \
+             if ! (echo >/dev/tcp/127.0.0.1/{port}) 2>/dev/null; then \
+               GW=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}'); \
+               if [ -n \"$GW\" ]; then SIM_HOST=\"$GW\"; fi; \
+             fi; \
+             PX4_SIM_MODEL=none_iris PX4_SIM_HOSTNAME=\"$SIM_HOST\" \
+             ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS",
+            dir = px4_dir_wsl.trim(),
+            port = port
         );
         match Command::new("wsl.exe").args(["--", "bash", "-lc", &bash_cmd]).spawn() {
             Ok(child) => {
                 self.wsl_child = Some(child);
-                Ok(format!("Launched WSL2 PX4 SITL ({px4_dir_wsl})"))
+                Ok(format!("WSL2 PX4 SITL launched ({px4_dir_wsl} -> :{port})"))
             }
             Err(e) => Err(format!("Failed to launch wsl.exe: {e}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::airframes::AirframeSpec;
+    use crate::quad_6dof::Quad6DoF;
+
+    #[test]
+    fn test_virtual_px4_udp_arm_offboard_setpoint() {
+        let mut srv = VirtualPX4Server::new(0, 0);
+        // Bind ephemeral ports so test never collides with a running Studio
+        let s_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let s_port = s_sock.local_addr().unwrap().port();
+        drop(s_sock);
+        let c_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        c_sock.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+        let c_port = c_sock.local_addr().unwrap().port();
+
+        srv.default_client_port = c_port;
+        srv.server_port = s_port;
+        srv.start().unwrap();
+
+        let spec = AirframeSpec::x500();
+        let mut quad = Quad6DoF::new(spec);
+        quad.reset([1.0, 0.0, -1.5], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
+
+        // Send ARM (COMMAND_LONG 400, param1=1.0)
+        let mut seq = 0u8;
+        let mut arm_p = [0u8; 33];
+        arm_p[0..4].copy_from_slice(&1.0_f32.to_le_bytes());
+        arm_p[28..30].copy_from_slice(&400u16.to_le_bytes());
+        let arm_pkt = pack_mavlink_v2(&mut seq, 255, 0, MSG_COMMAND_LONG, &arm_p);
+        c_sock.send_to(&arm_pkt, ("127.0.0.1", s_port)).unwrap();
+
+        // Send OFFBOARD mode (COMMAND_LONG 176, param2=6.0)
+        let mut off_p = [0u8; 33];
+        off_p[4..8].copy_from_slice(&6.0_f32.to_le_bytes());
+        off_p[28..30].copy_from_slice(&176u16.to_le_bytes());
+        let off_pkt = pack_mavlink_v2(&mut seq, 255, 0, MSG_COMMAND_LONG, &off_p);
+        c_sock.send_to(&off_pkt, ("127.0.0.1", s_port)).unwrap();
+
+        // Send SET_POSITION_TARGET_LOCAL_NED -> [3.5, -1.0, -2.0]
+        let mut pos_p = [0u8; 53];
+        pos_p[4..8].copy_from_slice(&3.5_f32.to_le_bytes());
+        pos_p[8..12].copy_from_slice(&(-1.0_f32).to_le_bytes());
+        pos_p[12..16].copy_from_slice(&(-2.0_f32).to_le_bytes());
+        pos_p[48..50].copy_from_slice(&0b0000_1111_1111_1000_u16.to_le_bytes());
+        let pos_pkt = pack_mavlink_v2(&mut seq, 255, 0, MSG_SET_POSITION_TARGET_LOCAL_NED, &pos_p);
+        c_sock.send_to(&pos_pkt, ("127.0.0.1", s_port)).unwrap();
+
+        let (mode, act, armed) = srv.poll(&quad.state);
+        assert!(armed);
+        assert_eq!(srv.fsm, FlightFsm::Offboard);
+        assert_eq!(mode, ControlMode::Position);
+        assert!((act[0] - 3.5).abs() < 1e-4 && (act[1] + 1.0).abs() < 1e-4 && (act[2] + 2.0).abs() < 1e-4);
+        assert!(srv.client_connected());
+        assert_eq!(srv.rx_packets, 3);
+
+        // Verify client received ACK + HEARTBEAT + ODOMETRY frames back
+        let mut buf = [0u8; 2048];
+        let mut parser = MavlinkParser::default();
+        let mut got_ids = Vec::new();
+        for _ in 0..8 {
+            if let Ok((n, _)) = c_sock.recv_from(&mut buf) {
+                for f in parser.feed(&buf[..n]) {
+                    got_ids.push(f.msg_id);
+                }
+            }
+        }
+        assert!(got_ids.contains(&MSG_COMMAND_ACK));
+        assert!(got_ids.contains(&MSG_HEARTBEAT));
+        assert!(got_ids.contains(&MSG_ODOMETRY));
+    }
+
+    #[test]
+    fn test_px4_hil_bridge_tcp_lockstep_roundtrip() {
+        let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let mut bridge = PX4HilBridge::new(port);
+        bridge.start().unwrap();
+
+        // Spawn a mock PX4 SITL client that reads HIL_SENSOR + HIL_GPS and replies with HIL_ACTUATOR_CONTROLS
+        let client_handle = std::thread::spawn(move || {
+            let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+            s.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+            let mut buf = [0u8; 2048];
+            let mut parser = MavlinkParser::default();
+            let mut saw_sensor = false;
+            let mut saw_gps = false;
+            for _ in 0..5 {
+                if let Ok(n) = s.read(&mut buf) {
+                    for f in parser.feed(&buf[..n]) {
+                        if f.msg_id == MSG_HIL_SENSOR {
+                            saw_sensor = true;
+                        }
+                        if f.msg_id == MSG_HIL_GPS {
+                            saw_gps = true;
+                        }
+                    }
+                    if saw_sensor {
+                        break;
+                    }
+                }
+            }
+            assert!(saw_sensor && saw_gps, "Mock PX4 did not receive HIL_SENSOR & HIL_GPS");
+
+            let mut act_p = [0u8; 81];
+            for k in 0..4 {
+                act_p[(16 + k * 4)..(20 + k * 4)].copy_from_slice(&0.73_f32.to_le_bytes());
+            }
+            act_p[80] = MAV_MODE_FLAG_SAFETY_ARMED;
+            let mut seq = 0u8;
+            let pkt = pack_mavlink_v2(&mut seq, 1, 1, MSG_HIL_ACTUATOR_CONTROLS, &act_p);
+            s.write_all(&pkt).unwrap();
+            std::thread::sleep(Duration::from_millis(40));
+        });
+
+        let spec = AirframeSpec::x500();
+        let quad = Quad6DoF::new(spec);
+        let mut got = false;
+        let mut u_out = [0.0; 4];
+        let mut armed_out = false;
+        for _ in 0..30 {
+            let (u, armed, ok) = bridge.exchange_step(&quad.state);
+            if ok {
+                u_out = u;
+                armed_out = armed;
+                got = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        client_handle.join().unwrap();
+        assert!(got, "PX4HilBridge did not receive HIL_ACTUATOR_CONTROLS");
+        assert!(armed_out);
+        assert!((u_out[0] - 0.73).abs() < 1e-4);
+        assert_eq!(bridge.rx_count, 1);
     }
 }

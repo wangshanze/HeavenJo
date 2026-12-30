@@ -1,18 +1,21 @@
 //! HeavenJo Native Rust Desktop Studio (`HeavenJo.exe`).
-//! Industrial UE5 / NVIDIA Isaac Sim matte-charcoal layout with native 1:1 HiDPI 4x MSAA MuJoCo viewport.
+//! Industrial UE5 / NVIDIA Isaac Sim matte-charcoal layout with 1:1 HiDPI 4x MSAA MuJoCo viewport,
+//! adaptive XML import, full MAVLink UDP :14540 server, and WSL2 PX4 SITL TCP :4560 lockstep bridge.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod i18n;
 
 use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use eframe::egui;
 use egui::{
-    Align2, Color32, ColorImage, FontId, Id, Margin, Order, Pos2, Rect, RichText, Rounding, Sense, Stroke,
-    TextureHandle, TextureOptions, Vec2,
+    Align2, Color32, ColorImage, FontFamily, FontId, Id, Margin, Order, Pos2, Rect, RichText, Rounding, Sense, Stroke,
+    TextStyle, TextureHandle, TextureOptions, Vec2,
 };
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 
@@ -20,6 +23,7 @@ use heavenjo_core::frames::{ned_to_mujoco_pos, GRAVITY};
 use heavenjo_core::{
     AirframeSpec, ControlMode, FlightFsm, PX4HilBridge, Quad6DoF, SoftPX4Controller, VirtualPX4Server,
 };
+use heavenjo_sim::composer::{detect_xml_kind, XmlKind};
 use heavenjo_sim::MujocoSim;
 use i18n::Lang;
 
@@ -31,13 +35,13 @@ const C_TAB_OFF: Color32 = Color32::from_rgb(24, 24, 24); // #181818
 const C_SEC_HDR: Color32 = Color32::from_rgb(38, 38, 38); // #262626
 const C_INPUT_BG: Color32 = Color32::from_rgb(18, 18, 18); // #121212
 const C_TROUGH: Color32 = Color32::from_rgb(11, 11, 11); // #0B0B0B
-const C_BTN_BG: Color32 = Color32::from_rgb(39, 39, 39); // #272727
-const C_BTN_HOV: Color32 = Color32::from_rgb(49, 49, 49); // #313131
-const C_BORDER: Color32 = Color32::from_rgb(46, 46, 46); // #2E2E2E
-const C_BORDER_HI: Color32 = Color32::from_rgb(56, 56, 56); // #383838
-const C_TEXT: Color32 = Color32::from_rgb(220, 220, 220); // #DCDCDC
-const C_TEXT_HI: Color32 = Color32::from_rgb(242, 242, 242); // #F2F2F2
-const C_MUTED: Color32 = Color32::from_rgb(142, 142, 142); // #8E8E8E
+const C_BTN_BG: Color32 = Color32::from_rgb(41, 41, 41); // #292929
+const C_BTN_HOV: Color32 = Color32::from_rgb(54, 54, 54); // #363636
+const C_BORDER: Color32 = Color32::from_rgb(48, 48, 48); // #303030
+const C_BORDER_HI: Color32 = Color32::from_rgb(62, 62, 62); // #3E3E3E
+const C_TEXT: Color32 = Color32::from_rgb(226, 226, 226); // #E2E2E2
+const C_TEXT_HI: Color32 = Color32::from_rgb(246, 246, 246); // #F6F6F6
+const C_MUTED: Color32 = Color32::from_rgb(154, 154, 154); // #9A9A9A
 const C_ACCENT: Color32 = Color32::from_rgb(47, 124, 246); // #2F7CF6 UE5 Steel Blue
 const C_OK: Color32 = Color32::from_rgb(63, 185, 80); // #3FB950
 const C_WARN: Color32 = Color32::from_rgb(245, 158, 11); // #F59E0B
@@ -86,14 +90,14 @@ fn rgb_to_color_image(rgb: &[u8], w: usize, h: usize) -> ColorImage {
 
 fn flat_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
     let fill = if active { C_ACCENT } else { C_BTN_BG };
-    let stroke_col = if active { Color32::from_rgb(59, 134, 255) } else { C_BORDER_HI };
+    let stroke_col = if active { Color32::from_rgb(70, 142, 255) } else { C_BORDER_HI };
     let txt_col = if active { Color32::WHITE } else { C_TEXT };
     ui.add(
-        egui::Button::new(RichText::new(text).size(12.0).color(txt_col))
+        egui::Button::new(RichText::new(text).size(13.5).color(txt_col))
             .fill(fill)
             .stroke(Stroke::new(1.0_f32, stroke_col))
             .rounding(Rounding::same(2.0))
-            .min_size(Vec2::new(0.0, 22.0)),
+            .min_size(Vec2::new(0.0, 26.0)),
     )
 }
 
@@ -106,18 +110,53 @@ fn section_header(
     let frame = egui::Frame::none()
         .fill(C_SEC_HDR)
         .stroke(Stroke::new(1.0_f32, C_BORDER))
-        .inner_margin(Margin::symmetric(8.0, 4.0));
+        .inner_margin(Margin::symmetric(10.0, 6.0));
     frame.show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
             let arrow = if *open { "▾" } else { "▸" };
-            let lbl = RichText::new(format!("{arrow}  {title}")).size(12.0).strong().color(C_TEXT_HI);
+            let lbl = RichText::new(format!("{arrow}  {title}")).size(14.0).strong().color(C_TEXT_HI);
             if ui.add(egui::Label::new(lbl).sense(Sense::click())).clicked() {
                 *open = !*open;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right_slot);
         });
     });
+}
+
+fn short_name(s: &str) -> String {
+    Path::new(s)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| s.to_string())
+}
+
+fn find_demo_script() -> Option<PathBuf> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let mut cands = vec![
+        cwd.join("examples").join("02_mavlink_offboard_demo.py"),
+        cwd.join("..").join("examples").join("02_mavlink_offboard_demo.py"),
+        PathBuf::from(r"D:\phd\2026\HeavenJo\examples\02_mavlink_offboard_demo.py"),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            cands.push(dir.join("examples").join("02_mavlink_offboard_demo.py"));
+            cands.push(dir.join("..").join("..").join("examples").join("02_mavlink_offboard_demo.py"));
+        }
+    }
+    cands.into_iter().find(|p| p.exists())
+}
+
+fn find_python_exe() -> String {
+    for cand in [
+        r"D:\ProgramData\anaconda3\envs_dir\drones\python.exe",
+        r"C:\ProgramData\anaconda3\envs\drones\python.exe",
+    ] {
+        if Path::new(cand).exists() {
+            return cand.to_string();
+        }
+    }
+    "python".to_string()
 }
 
 struct HeavenJoApp {
@@ -129,11 +168,14 @@ struct HeavenJoApp {
     ctrl: SoftPX4Controller,
     mj: Arc<Mutex<Option<MujocoSim>>>,
 
-    // Networking
+    // Networking & external processes
     backend_mode: BackendMode,
     mav_server: VirtualPX4Server,
     hil_bridge: PX4HilBridge,
     wsl_path: String,
+    wsl_probe_msg: Arc<Mutex<String>>,
+    wsl_probing: Arc<Mutex<bool>>,
+    demo_child: Option<Child>,
     status_msg: String,
 
     // Flight control state
@@ -141,6 +183,7 @@ struct HeavenJoApp {
     speed_mult: usize,
     control_mode: ControlMode,
     sp: [f64; 4],
+    sp_text: [String; 4], // Editable text buffers (normal I-beam cursor, zero double-arrow DragValue!)
     manual_landing: bool,
     crash_physics: bool,
     show_collision: bool,
@@ -152,6 +195,7 @@ struct HeavenJoApp {
     sec_ctrl: bool,
     sec_vision: bool,
     sec_motors: bool,
+    sec_state: bool,
     show_vision: bool,
 
     // Camera state
@@ -206,7 +250,8 @@ impl HeavenJoApp {
 
         let now = Instant::now();
         let init_mj = ned_to_mujoco_pos(quad.state.pos_ned);
-        Self {
+        let init_sp = [1.0, 0.0, -1.5, 0.0];
+        let mut app = Self {
             lang: Lang::Zh,
             airframe,
             scene,
@@ -218,11 +263,15 @@ impl HeavenJoApp {
             mav_server: VirtualPX4Server::new(14540, 14580),
             hil_bridge: PX4HilBridge::new(4560),
             wsl_path: "~/PX4-Autopilot".to_string(),
+            wsl_probe_msg: Arc::new(Mutex::new(String::new())),
+            wsl_probing: Arc::new(Mutex::new(false)),
+            demo_child: None,
             status_msg,
             running: true,
             speed_mult: 1,
             control_mode: ControlMode::Position,
-            sp: [1.0, 0.0, -1.5, 0.0],
+            sp: init_sp,
+            sp_text: [String::new(), String::new(), String::new(), String::new()],
             manual_landing: false,
             crash_physics: true,
             show_collision: false,
@@ -232,6 +281,7 @@ impl HeavenJoApp {
             sec_ctrl: true,
             sec_vision: true,
             sec_motors: true,
+            sec_state: true,
             show_vision: true,
             cam_mode: CameraMode::Follow,
             lookat: [init_mj[0], init_mj[1], init_mj[2] + 0.4],
@@ -261,7 +311,9 @@ impl HeavenJoApp {
             ],
             last_plot_t: now,
             last_mav_cmd: (ControlMode::Motor, [0.0; 5], false),
-        }
+        };
+        app.sync_sp_texts();
+        app
     }
 
     fn setup_fonts_and_style(ctx: &egui::Context) {
@@ -278,12 +330,12 @@ impl HeavenJoApp {
                 fonts.font_data.insert("cjk".to_owned(), egui::FontData::from_owned(bytes));
                 fonts
                     .families
-                    .entry(egui::FontFamily::Proportional)
+                    .entry(FontFamily::Proportional)
                     .or_default()
                     .insert(0, "cjk".to_owned());
                 fonts
                     .families
-                    .entry(egui::FontFamily::Monospace)
+                    .entry(FontFamily::Monospace)
                     .or_default()
                     .push("cjk".to_owned());
                 break;
@@ -291,12 +343,18 @@ impl HeavenJoApp {
         }
         ctx.set_fonts(fonts);
 
-        // UE5 / NVIDIA Isaac Sim Neutral Matte Charcoal Visuals (zero blue tint, crisp 2px corners)
+        // Comfortable, readable UE5 / NVIDIA Isaac Sim typography & neutral matte charcoal visuals
         let mut style = (*ctx.style()).clone();
-        style.spacing.item_spacing = Vec2::new(6.0, 4.0);
-        style.spacing.button_padding = Vec2::new(7.0, 2.5);
-        style.spacing.interact_size = Vec2::new(36.0, 20.0);
-        style.spacing.combo_height = 200.0;
+        style.text_styles.insert(TextStyle::Body, FontId::new(13.5, FontFamily::Proportional));
+        style.text_styles.insert(TextStyle::Button, FontId::new(13.5, FontFamily::Proportional));
+        style.text_styles.insert(TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace));
+        style.text_styles.insert(TextStyle::Small, FontId::new(12.5, FontFamily::Proportional));
+        style.text_styles.insert(TextStyle::Heading, FontId::new(15.5, FontFamily::Proportional));
+
+        style.spacing.item_spacing = Vec2::new(8.0, 6.0);
+        style.spacing.button_padding = Vec2::new(9.0, 4.0);
+        style.spacing.interact_size = Vec2::new(40.0, 26.0);
+        style.spacing.combo_height = 240.0;
 
         let mut v = egui::Visuals::dark();
         v.override_text_color = Some(C_TEXT);
@@ -322,13 +380,13 @@ impl HeavenJoApp {
 
         v.widgets.hovered.bg_fill = C_BTN_HOV;
         v.widgets.hovered.weak_bg_fill = C_BTN_HOV;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(76, 76, 76));
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(84, 84, 84));
         v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, C_TEXT_HI);
         v.widgets.hovered.rounding = Rounding::same(2.0);
 
         v.widgets.active.bg_fill = C_ACCENT;
         v.widgets.active.weak_bg_fill = C_ACCENT;
-        v.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(80, 148, 255));
+        v.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(84, 152, 255));
         v.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
         v.widgets.active.rounding = Rounding::same(2.0);
 
@@ -342,6 +400,22 @@ impl HeavenJoApp {
         v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
         style.visuals = v;
         ctx.set_style(style);
+    }
+
+    fn sp_decimals(&self, idx: usize) -> usize {
+        match self.control_mode {
+            ControlMode::Position => if idx == 3 { 1 } else { 2 },
+            ControlMode::Velocity => if idx == 3 { 1 } else { 2 },
+            ControlMode::Attitude => if idx == 0 { 2 } else { 1 },
+            _ => if idx == 0 { 2 } else { 1 },
+        }
+    }
+
+    fn sync_sp_texts(&mut self) {
+        for i in 0..4 {
+            let dec = self.sp_decimals(i);
+            self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+        }
     }
 
     fn reload_sim(&mut self) {
@@ -367,7 +441,7 @@ impl HeavenJoApp {
                 Ok(mut sim) => {
                     sim.sync_pose_ned(self.quad.state.pos_ned, self.quad.state.quat_frd_to_ned);
                     *guard = Some(sim);
-                    self.status_msg = format!("{} ({}) · {}", self.spec.name, self.spec.px4_airframe_id, self.scene);
+                    self.status_msg = format!("{} · {}", short_name(&self.airframe), short_name(&self.scene));
                 }
                 Err(e) => self.status_msg = format!("Load error: {e}"),
             }
@@ -379,6 +453,55 @@ impl HeavenJoApp {
         self.chase_yaw = 0.0;
         self.clear_plots();
         self.reset_setpoints_for_mode(self.control_mode);
+    }
+
+    /// Adaptive XML import: automatically distinguishes Scene-only, Airframe-only, and Combined XML!
+    fn import_xml_adaptive(&mut self, path: PathBuf) {
+        let lang = self.lang;
+        let path_str = path.to_string_lossy().to_string();
+        let fname = short_name(&path_str);
+        match detect_xml_kind(&path) {
+            Ok(XmlKind::AirframeOnly) => {
+                self.airframe = path_str;
+                self.reload_sim();
+                if !self.status_msg.starts_with("Load error") {
+                    self.status_msg = format!(
+                        "{}: {} ({}: {})",
+                        lang.t("已自适应导入机型 XML", "Imported Airframe XML"),
+                        fname,
+                        lang.t("保留当前场景", "Scene"),
+                        short_name(&self.scene)
+                    );
+                }
+            }
+            Ok(XmlKind::SceneOnly) => {
+                self.scene = path_str;
+                self.reload_sim();
+                if !self.status_msg.starts_with("Load error") {
+                    self.status_msg = format!(
+                        "{}: {} ({}: {})",
+                        lang.t("已自适应导入场景 XML", "Imported Scene XML"),
+                        fname,
+                        lang.t("注入机型", "Airframe"),
+                        short_name(&self.airframe)
+                    );
+                }
+            }
+            Ok(XmlKind::Combined) => {
+                self.scene = path_str;
+                self.reload_sim();
+                if !self.status_msg.starts_with("Load error") {
+                    self.status_msg = format!(
+                        "{}: {}",
+                        lang.t("已导入完整场景+飞机 XML", "Imported Combined Scene+Drone XML"),
+                        fname
+                    );
+                }
+            }
+            Err(e) => {
+                self.status_msg = format!("XML error: {e}");
+            }
+        }
     }
 
     fn clear_plots(&mut self) {
@@ -402,6 +525,7 @@ impl HeavenJoApp {
             ControlMode::Ctbr => [GRAVITY, 0.0, 0.0, 0.0],
             _ => [0.0; 4],
         };
+        self.sync_sp_texts();
     }
 
     fn manual_action_vec(&self) -> [f64; 5] {
@@ -431,7 +555,9 @@ impl HeavenJoApp {
         }
         self.backend_mode = new_mode;
         match new_mode {
-            BackendMode::ManualSoftPx4 => {}
+            BackendMode::ManualSoftPx4 => {
+                self.status_msg = self.lang.t("已切换至手控（内置软 PX4）", "Switched to Manual Soft PX4").to_string();
+            }
             BackendMode::MavlinkSoftPx4 => {
                 let st = self.quad.state;
                 if st.armed && !st.on_ground {
@@ -443,18 +569,113 @@ impl HeavenJoApp {
                     self.mav_server.armed = false;
                     self.mav_server.fsm = FlightFsm::Disarmed;
                 }
-                if let Err(e) = self.mav_server.start() {
-                    self.status_msg = format!("MAVLink UDP error: {e}");
+                match self.mav_server.start() {
+                    Ok(()) => {
+                        self.status_msg = self
+                            .lang
+                            .t(
+                                "MAVLink UDP :14540 已就绪（等待 pymavlink 脚本接入）",
+                                "MAVLink UDP :14540 ready (waiting for pymavlink script)",
+                            )
+                            .to_string();
+                    }
+                    Err(e) => self.status_msg = format!("MAVLink UDP error: {e}"),
                 }
             }
             BackendMode::Wsl2Px4Sitl => {
                 self.quad.reset([1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
                 self.clear_plots();
-                if let Err(e) = self.hil_bridge.start() {
-                    self.status_msg = format!("SITL TCP :4560 error: {e}");
+                match self.hil_bridge.start() {
+                    Ok(()) => {
+                        self.status_msg = self
+                            .lang
+                            .t(
+                                "WSL2 PX4 SITL TCP :4560 监听中（已旁路内置软飞控）",
+                                "WSL2 PX4 SITL TCP :4560 listening (Soft PX4 bypassed)",
+                            )
+                            .to_string();
+                    }
+                    Err(e) => self.status_msg = format!("SITL TCP :4560 error: {e}"),
                 }
             }
         }
+    }
+
+    fn launch_mavlink_demo(&mut self) {
+        if let Some(mut c) = self.demo_child.take() {
+            let _ = c.kill();
+        }
+        let Some(script) = find_demo_script() else {
+            self.status_msg = self
+                .lang
+                .t(
+                    "未找到 examples/02_mavlink_offboard_demo.py（请点击复制地址自行连接）",
+                    "examples/02_mavlink_offboard_demo.py not found",
+                )
+                .to_string();
+            return;
+        };
+        let py = find_python_exe();
+        let af = if self.airframe == "iris" { "iris" } else { "x500" };
+        match Command::new(&py)
+            .arg(&script)
+            .arg("--url")
+            .arg("udpin:0.0.0.0:14540")
+            .arg("--airframe")
+            .arg(af)
+            .spawn()
+        {
+            Ok(child) => {
+                self.demo_child = Some(child);
+                self.status_msg = self
+                    .lang
+                    .t(
+                        "已启动示例脚本 02_mavlink_offboard_demo.py（正在通过 UDP :14540 控制飞行）",
+                        "Started 02_mavlink_offboard_demo.py over UDP :14540",
+                    )
+                    .to_string();
+            }
+            Err(e) => self.status_msg = format!("Failed to run Python demo: {e}"),
+        }
+    }
+
+    fn is_demo_running(&mut self) -> bool {
+        if let Some(ref mut c) = self.demo_child {
+            match c.try_wait() {
+                Ok(Some(_)) => {
+                    self.demo_child = None;
+                    false
+                }
+                Ok(None) => true,
+                Err(_) => false,
+            }
+        } else {
+            false
+        }
+    }
+
+    fn trigger_wsl_probe(&self) {
+        if let Ok(mut probing) = self.wsl_probing.lock() {
+            if *probing {
+                return;
+            }
+            *probing = true;
+        }
+        let path = self.wsl_path.clone();
+        let msg_arc = Arc::clone(&self.wsl_probe_msg);
+        let probe_arc = Arc::clone(&self.wsl_probing);
+        std::thread::spawn(move || {
+            let res = match PX4HilBridge::check_wsl2_env(&path) {
+                Ok(s) => s,
+                Err(e) => format!("ERR|{e}"),
+            };
+            if let Ok(mut m) = msg_arc.lock() {
+                *m = res;
+            }
+            if let Ok(mut p) = probe_arc.lock() {
+                *p = false;
+            }
+        });
     }
 
     fn quick_takeoff(&mut self) {
@@ -468,6 +689,7 @@ impl HeavenJoApp {
                 self.control_mode = ControlMode::Position;
                 let p = self.quad.state.pos_ned;
                 self.sp = [p[0], p[1], -1.5, self.quad.state.euler_rpy()[2].to_degrees()];
+                self.sync_sp_texts();
             }
             BackendMode::MavlinkSoftPx4 => {
                 let p = self.quad.state.pos_ned;
@@ -476,7 +698,15 @@ impl HeavenJoApp {
                 self.mav_server.hold_yaw = self.quad.state.euler_rpy()[2];
                 self.mav_server.fsm = FlightFsm::Takeoff;
             }
-            BackendMode::Wsl2Px4Sitl => {}
+            BackendMode::Wsl2Px4Sitl => {
+                self.status_msg = self
+                    .lang
+                    .t(
+                        "SITL 模式下由真 PX4 固件控制起飞（请通过 QGC 或 MAVLink :14540 发送起飞指令）",
+                        "In SITL mode, PX4 firmware controls arming/takeoff via QGC or MAVLink :14540",
+                    )
+                    .to_string();
+            }
         }
     }
 
@@ -487,6 +717,7 @@ impl HeavenJoApp {
                 self.control_mode = ControlMode::Position;
                 let p = self.quad.state.pos_ned;
                 self.sp = [p[0], p[1], p[2].min(-0.4), self.quad.state.euler_rpy()[2].to_degrees()];
+                self.sync_sp_texts();
             }
             BackendMode::MavlinkSoftPx4 => {
                 let p = self.quad.state.pos_ned;
@@ -505,6 +736,7 @@ impl HeavenJoApp {
                 self.manual_landing = true;
                 self.control_mode = ControlMode::Velocity;
                 self.sp = [0.0, 0.0, 0.6, 0.0];
+                self.sync_sp_texts();
             }
             BackendMode::MavlinkSoftPx4 => {
                 self.mav_server.fsm = FlightFsm::Land;
@@ -555,6 +787,7 @@ impl HeavenJoApp {
         if dyaw.abs() > 0.0 {
             self.sp[3] = ((self.sp[3] + dyaw * 75.0 * dt_wall + 180.0).rem_euclid(360.0)) - 180.0;
         }
+        self.sync_sp_texts();
     }
 
     fn step_simulation(&mut self, dt_wall: f64) {
@@ -648,64 +881,271 @@ impl HeavenJoApp {
     fn render_rotors_table(&self, ui: &mut egui::Ui) {
         let max_w = self.spec.max_rot_velocity.max(1.0) as f32;
         let names = ["M0 FR", "M1 RL", "M2 FL", "M3 RR"];
-        egui::Frame::none().inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+        egui::Frame::none().inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 7.0;
             let w_total = ui.available_width();
             for (idx, name) in names.iter().enumerate() {
                 let wv = self.quad.state.motor_omega[idx] as f32;
                 let frac = (wv / max_w).clamp(0.0, 1.0);
                 ui.horizontal(|ui| {
-                    ui.add_sized([46.0, 16.0], egui::Label::new(RichText::new(*name).monospace().size(11.5).color(C_MUTED)));
-                    let bar_w = (w_total - 96.0).max(60.0);
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 7.0), Sense::hover());
-                    ui.painter().rect(rect, Rounding::same(1.0), C_TROUGH, Stroke::new(1.0_f32, C_BORDER));
+                    ui.add_sized([54.0, 18.0], egui::Label::new(RichText::new(*name).monospace().size(13.0).color(C_MUTED)));
+                    let bar_w = (w_total - 114.0).max(60.0);
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 8.0), Sense::hover());
+                    ui.painter().rect(rect, Rounding::same(1.5), C_TROUGH, Stroke::new(1.0_f32, C_BORDER));
                     if frac > 0.001 {
                         let fill_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height()));
-                        ui.painter().rect_filled(fill_rect, Rounding::same(1.0), C_ACCENT);
+                        ui.painter().rect_filled(fill_rect, Rounding::same(1.5), C_ACCENT);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{wv:4.0}")).monospace().size(11.5).color(C_TEXT));
+                        ui.label(RichText::new(format!("{wv:4.0}")).monospace().size(13.0).color(C_TEXT));
                     });
                 });
             }
         });
     }
 
-    fn render_control_properties(&mut self, ui: &mut egui::Ui) {
+    fn render_flight_state_table(&self, ui: &mut egui::Ui) {
         let lang = self.lang;
-        egui::Frame::none().inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+        let st = self.quad.state;
+        let rpy = st.euler_rpy();
+        let spd = (st.vel_ned[0].powi(2) + st.vel_ned[1].powi(2) + st.vel_ned[2].powi(2)).sqrt();
+        let agl = (-st.pos_ned[2] - self.spec.landing_gear_height).max(0.0);
+        let (col_txt, col_color) = if st.crashed {
+            (format!("{} [{}]", lang.t("撞机", "CRASHED"), self.last_hit_name), C_ERR)
+        } else if !self.last_hit_name.is_empty() {
+            (format!("{} [{}]", lang.t("接触", "HIT"), self.last_hit_name), C_WARN)
+        } else {
+            (lang.t("安全", "CLEAR").to_string(), C_OK)
+        };
+
+        egui::Frame::none().inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
+            egui::Grid::new("state_props")
+                .num_columns(2)
+                .spacing([12.0, 7.0])
+                .min_col_width(92.0)
+                .show(ui, |ui| {
+                    ui.label(RichText::new(lang.t("位置 NED", "Position NED")).size(13.0).color(C_MUTED));
+                    ui.label(
+                        RichText::new(format!("[{:+.2}, {:+.2}, {:+.2}] m", st.pos_ned[0], st.pos_ned[1], st.pos_ned[2]))
+                            .monospace()
+                            .size(13.0)
+                            .color(C_TEXT_HI),
+                    );
+                    ui.end_row();
+
+                    ui.label(RichText::new(lang.t("净高 / 速度", "AGL / Speed")).size(13.0).color(C_MUTED));
+                    ui.label(
+                        RichText::new(format!("{:.2} m   |   {:.2} m/s", agl, spd))
+                            .monospace()
+                            .size(13.0)
+                            .color(C_TEXT_HI),
+                    );
+                    ui.end_row();
+
+                    ui.label(RichText::new(lang.t("姿态 RPY", "Attitude RPY")).size(13.0).color(C_MUTED));
+                    ui.label(
+                        RichText::new(format!(
+                            "[{:+.1}, {:+.1}, {:+.1}]°",
+                            rpy[0].to_degrees(),
+                            rpy[1].to_degrees(),
+                            rpy[2].to_degrees()
+                        ))
+                        .monospace()
+                        .size(13.0)
+                        .color(C_TEXT),
+                    );
+                    ui.end_row();
+
+                    ui.label(RichText::new(lang.t("电池状态", "Battery")).size(13.0).color(C_MUTED));
+                    ui.label(
+                        RichText::new(format!("{:.2} V  ({:.0}%)", st.battery_voltage, (st.battery_soc * 100.0).clamp(0.0, 100.0)))
+                            .monospace()
+                            .size(13.0)
+                            .color(C_TEXT),
+                    );
+                    ui.end_row();
+
+                    ui.label(RichText::new(lang.t("仿真时钟", "Sim Time")).size(13.0).color(C_MUTED));
+                    ui.label(
+                        RichText::new(format!("{:.2} s   ({}×)", st.sim_time, self.speed_mult))
+                            .monospace()
+                            .size(13.0)
+                            .color(C_TEXT),
+                    );
+                    ui.end_row();
+
+                    ui.label(RichText::new(lang.t("碰撞检测", "Collision")).size(13.0).color(C_MUTED));
+                    ui.label(RichText::new(col_txt).size(13.0).strong().color(col_color));
+                    ui.end_row();
+                });
+        });
+    }
+
+    fn render_control_properties(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        egui::Frame::none().inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
             match self.backend_mode {
                 BackendMode::MavlinkSoftPx4 => {
-                    egui::Grid::new("mav_props").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-                        ui.label(RichText::new("Endpoint").size(11.5).color(C_MUTED));
-                        ui.label(RichText::new("udp:0.0.0.0:14540").monospace().size(11.5).color(C_TEXT_HI));
-                        ui.end_row();
-                        ui.label(RichText::new(lang.t("状态", "State")).size(11.5).color(C_MUTED));
-                        ui.label(RichText::new(self.mav_server.fsm.as_str()).monospace().size(11.5).color(C_MAV));
-                        ui.end_row();
+                    let connected = self.mav_server.client_connected();
+                    let demo_running = self.is_demo_running();
+                    egui::Grid::new("mav_props")
+                        .num_columns(2)
+                        .spacing([12.0, 7.0])
+                        .min_col_width(88.0)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(lang.t("链路状态", "Link")).size(13.0).color(C_MUTED));
+                            let (txt, col) = if connected {
+                                (lang.t("● 已接入外部脚本", "● Client Connected"), C_OK)
+                            } else {
+                                (lang.t("○ 等待脚本接入", "○ Listening..."), C_MAV)
+                            };
+                            ui.label(RichText::new(txt).size(13.0).strong().color(col));
+                            ui.end_row();
+
+                            ui.label(RichText::new(lang.t("连接地址", "Endpoint")).size(13.0).color(C_MUTED));
+                            ui.label(RichText::new("udpin:0.0.0.0:14540").monospace().size(12.5).color(C_TEXT_HI));
+                            ui.end_row();
+
+                            ui.label(RichText::new(lang.t("飞控状态", "Flight FSM")).size(13.0).color(C_MUTED));
+                            ui.label(
+                                RichText::new(format!("{}  (RX {})", self.mav_server.fsm.as_str(), self.mav_server.rx_packets))
+                                    .monospace()
+                                    .size(12.5)
+                                    .color(C_TEXT),
+                            );
+                            ui.end_row();
+
+                            ui.label(RichText::new(lang.t("目标指令", "Setpoint")).size(13.0).color(C_MUTED));
+                            ui.label(RichText::new(self.mav_server.target_summary()).monospace().size(12.5).color(C_TEXT));
+                            ui.end_row();
+                        });
+
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if flat_button(ui, lang.t("复制地址", "Copy URL"), false).clicked() {
+                            ctx.copy_text("udpin:0.0.0.0:14540".to_string());
+                            self.status_msg = lang
+                                .t("已复制连接地址: udpin:0.0.0.0:14540", "Copied: udpin:0.0.0.0:14540")
+                                .to_string();
+                        }
+                        if demo_running {
+                            if flat_button(ui, lang.t("停止示例", "Stop Demo"), true).clicked() {
+                                if let Some(mut c) = self.demo_child.take() {
+                                    let _ = c.kill();
+                                }
+                            }
+                        } else if flat_button(ui, lang.t("运行演示脚本", "Run Demo"), true).clicked() {
+                            self.launch_mavlink_demo();
+                        }
+                        if flat_button(ui, lang.t("清零", "Clear"), false).clicked() {
+                            self.mav_server.rx_packets = 0;
+                        }
                     });
                 }
+
                 BackendMode::Wsl2Px4Sitl => {
-                    egui::Grid::new("sitl_props").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-                        ui.label(RichText::new("Lockstep").size(11.5).color(C_MUTED));
-                        let (st_txt, st_col) = if self.hil_bridge.connected {
-                            (lang.t("TCP :4560 已连接", "TCP :4560 Linked"), C_OK)
-                        } else {
-                            (lang.t("TCP :4560 等待中", "TCP :4560 Waiting"), C_WARN)
-                        };
-                        ui.label(RichText::new(st_txt).size(11.5).color(st_col));
-                        ui.end_row();
-                    });
-                    ui.add_space(6.0);
+                    let wsl_running = self.hil_bridge.is_wsl_running();
+                    let probing = self.wsl_probing.lock().map(|g| *g).unwrap_or(false);
+                    let probe_raw = self.wsl_probe_msg.lock().map(|g| g.clone()).unwrap_or_default();
+
+                    egui::Grid::new("sitl_props")
+                        .num_columns(2)
+                        .spacing([12.0, 7.0])
+                        .min_col_width(88.0)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(lang.t("锁步链路", "Lockstep")).size(13.0).color(C_MUTED));
+                            let (st_txt, st_col) = if self.hil_bridge.connected {
+                                (lang.t("● TCP :4560 已锁步", "● TCP :4560 Linked"), C_OK)
+                            } else {
+                                (lang.t("○ 监听 TCP :4560", "○ Waiting TCP :4560"), C_WARN)
+                            };
+                            ui.label(RichText::new(st_txt).size(13.0).strong().color(st_col));
+                            ui.end_row();
+
+                            ui.label(RichText::new(lang.t("对端 / 帧数", "Peer / RX")).size(13.0).color(C_MUTED));
+                            ui.label(
+                                RichText::new(format!("{}  (RX {})", self.hil_bridge.peer_label, self.hil_bridge.rx_count))
+                                    .monospace()
+                                    .size(12.5)
+                                    .color(C_TEXT),
+                            );
+                            ui.end_row();
+
+                            ui.label(RichText::new(lang.t("PX4 解锁", "PX4 Arm")).size(13.0).color(C_MUTED));
+                            let (arm_txt, arm_col) = if self.hil_bridge.last_armed {
+                                ("ARMED", C_OK)
+                            } else {
+                                ("DISARMED", C_MUTED)
+                            };
+                            ui.label(RichText::new(arm_txt).monospace().size(13.0).color(arm_col));
+                            ui.end_row();
+                        });
+
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(lang.t("WSL2 PX4 源码目录", "WSL2 PX4 Directory")).size(12.5).color(C_MUTED));
+                    ui.add_sized(
+                        [ui.available_width(), 26.0],
+                        egui::TextEdit::singleline(&mut self.wsl_path).font(FontId::monospace(13.0)),
+                    );
+
+                    ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        let w = (ui.available_width() - 82.0).max(90.0);
-                        ui.add_sized([w, 22.0], egui::TextEdit::singleline(&mut self.wsl_path).font(FontId::monospace(11.5)));
-                        if flat_button(ui, lang.t("启动 WSL2", "Launch WSL"), true).clicked() {
+                        let probe_lbl = if probing {
+                            lang.t("检测中...", "Checking...")
+                        } else {
+                            lang.t("检测 WSL2", "Check WSL2")
+                        };
+                        if flat_button(ui, probe_lbl, false).clicked() && !probing {
+                            self.trigger_wsl_probe();
+                        }
+                        if wsl_running {
+                            if flat_button(ui, lang.t("停止 WSL2 PX4", "Stop WSL2 PX4"), true).clicked() {
+                                self.hil_bridge.stop_wsl_process();
+                                self.status_msg = lang.t("已停止 WSL2 PX4 SITL 进程", "Stopped WSL2 PX4 SITL").to_string();
+                            }
+                        } else if flat_button(ui, lang.t("启动 WSL2 PX4", "Launch WSL2 PX4"), true).clicked() {
                             match self.hil_bridge.launch_wsl2_px4_sitl(&self.wsl_path) {
                                 Ok(msg) | Err(msg) => self.status_msg = msg,
                             }
                         }
                     });
+
+                    if !probe_raw.is_empty() {
+                        ui.add_space(6.0);
+                        let (diag_txt, diag_col) = if probe_raw.starts_with("OK|") {
+                            (
+                                format!(
+                                    "{} ({})",
+                                    lang.t("✓ WSL2 与 PX4 SITL 可用", "✓ WSL2 & PX4 binary ready"),
+                                    probe_raw.split('|').nth(2).unwrap_or("")
+                                ),
+                                C_OK,
+                            )
+                        } else if probe_raw.contains("DIR_NO_BUILD") {
+                            (
+                                lang.t(
+                                    "⚠ 找到 PX4 目录，但尚未编译：请在 WSL2 运行 make px4_sitl_default none_iris",
+                                    "⚠ PX4 dir found, build first: make px4_sitl_default none_iris",
+                                )
+                                .to_string(),
+                                C_WARN,
+                            )
+                        } else if probe_raw.contains("DIR_NOT_FOUND") {
+                            (
+                                lang.t(
+                                    "⚠ WSL2 中未找到该 PX4 目录，请修改上方路径",
+                                    "⚠ PX4 directory not found in WSL2",
+                                )
+                                .to_string(),
+                                C_WARN,
+                            )
+                        } else {
+                            (probe_raw.trim_start_matches("ERR|").to_string(), C_ERR)
+                        };
+                        ui.label(RichText::new(diag_txt).size(12.5).color(diag_col));
+                    }
                 }
+
                 BackendMode::ManualSoftPx4 => {
                     let mut cm = self.control_mode;
                     let cm_name = |c: ControlMode| match c {
@@ -715,16 +1155,16 @@ impl HeavenJoApp {
                         ControlMode::Ctbr => "ctbr",
                         _ => "other",
                     };
-                    let val_w = (ui.available_width() * 0.56).max(115.0);
+                    let val_w = (ui.available_width() - 96.0).max(165.0);
                     egui::Grid::new("ctrl_props")
                         .num_columns(2)
-                        .spacing([8.0, 5.0])
-                        .min_col_width(82.0)
+                        .spacing([10.0, 8.0])
+                        .min_col_width(86.0)
                         .show(ui, |ui| {
-                            ui.label(RichText::new(lang.t("模式", "Mode")).size(11.5).color(C_MUTED));
+                            ui.label(RichText::new(lang.t("控制模式", "Mode")).size(13.5).color(C_MUTED));
                             egui::ComboBox::from_id_salt("cm_cmb")
                                 .width(val_w)
-                                .selected_text(RichText::new(cm_name(self.control_mode)).monospace().size(11.5))
+                                .selected_text(RichText::new(cm_name(self.control_mode)).monospace().size(13.5))
                                 .show_ui(ui, |ui| {
                                     for c in [ControlMode::Position, ControlMode::Velocity, ControlMode::Attitude, ControlMode::Ctbr] {
                                         ui.selectable_value(&mut cm, c, cm_name(c));
@@ -737,41 +1177,84 @@ impl HeavenJoApp {
 
                             let rows: [(&str, &str, f64, f64, f64, usize); 4] = match self.control_mode {
                                 ControlMode::Position => [
-                                    ("X (N)", " m", -20.0, 30.0, 0.05, 2),
-                                    ("Y (E)", " m", -20.0, 20.0, 0.05, 2),
-                                    ("Z (D)", " m", -12.0, -0.15, 0.05, 2),
-                                    ("Yaw", " °", -180.0, 180.0, 1.0, 1),
+                                    ("X (N)", "m", -20.0, 30.0, 0.20, 2),
+                                    ("Y (E)", "m", -20.0, 20.0, 0.20, 2),
+                                    ("Z (D)", "m", -12.0, -0.15, 0.20, 2),
+                                    ("Yaw", "°", -180.0, 180.0, 5.0, 1),
                                 ],
                                 ControlMode::Velocity => [
-                                    ("Vx", " m/s", -8.0, 8.0, 0.1, 2),
-                                    ("Vy", " m/s", -8.0, 8.0, 0.1, 2),
-                                    ("Vz", " m/s", -3.0, 1.5, 0.1, 2),
-                                    ("Yaw r", " °/s", -120.0, 120.0, 2.0, 1),
+                                    ("Vx", "m/s", -8.0, 8.0, 0.25, 2),
+                                    ("Vy", "m/s", -8.0, 8.0, 0.25, 2),
+                                    ("Vz", "m/s", -3.0, 1.5, 0.20, 2),
+                                    ("Yaw r", "°/s", -120.0, 120.0, 5.0, 1),
                                 ],
                                 ControlMode::Attitude => [
-                                    ("Thrust", "", 0.0, 1.0, 0.01, 2),
-                                    ("Roll", " °", -45.0, 45.0, 0.5, 1),
-                                    ("Pitch", " °", -45.0, 45.0, 0.5, 1),
-                                    ("Yaw", " °", -180.0, 180.0, 1.0, 1),
+                                    ("Thrust", "", 0.0, 1.0, 0.02, 2),
+                                    ("Roll", "°", -45.0, 45.0, 2.0, 1),
+                                    ("Pitch", "°", -45.0, 45.0, 2.0, 1),
+                                    ("Yaw", "°", -180.0, 180.0, 5.0, 1),
                                 ],
                                 _ => [
-                                    ("Thrust c", " m/s²", 0.0, self.spec.max_specific_thrust(), 0.1, 2),
-                                    ("ωx", " °/s", -180.0, 180.0, 2.0, 1),
-                                    ("ωy", " °/s", -180.0, 180.0, 2.0, 1),
-                                    ("ωz", " °/s", -120.0, 120.0, 2.0, 1),
+                                    ("Thrust c", "m/s²", 0.0, self.spec.max_specific_thrust(), 0.25, 2),
+                                    ("ωx", "°/s", -180.0, 180.0, 5.0, 1),
+                                    ("ωy", "°/s", -180.0, 180.0, 5.0, 1),
+                                    ("ωz", "°/s", -120.0, 120.0, 5.0, 1),
                                 ],
                             };
 
-                            for (i, (lbl, suffix, lo, hi, spd, dec)) in rows.into_iter().enumerate() {
-                                ui.label(RichText::new(lbl).size(11.5).color(C_MUTED));
-                                ui.add_sized(
-                                    [val_w, 20.0],
-                                    egui::DragValue::new(&mut self.sp[i])
-                                        .range(lo..=hi)
-                                        .speed(spd)
-                                        .fixed_decimals(dec)
-                                        .suffix(suffix),
-                                );
+                            for (i, (lbl, unit, lo, hi, step, dec)) in rows.into_iter().enumerate() {
+                                ui.label(RichText::new(lbl).size(13.5).color(C_MUTED));
+                                // Clean numeric stepper: normal I-beam TextEdit + [-] [+] buttons (ZERO double-arrow cursor!)
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    let btn_s = Vec2::new(26.0, 26.0);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new("−").size(14.0).color(C_TEXT))
+                                                .fill(C_BTN_BG)
+                                                .stroke(Stroke::new(1.0_f32, C_BORDER_HI))
+                                                .rounding(Rounding::same(2.0))
+                                                .min_size(btn_s),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.sp[i] = (self.sp[i] - step).clamp(lo, hi);
+                                        self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+                                    }
+
+                                    let edit_w = (val_w - 60.0 - if unit.is_empty() { 0.0 } else { 32.0 }).max(74.0);
+                                    let resp = ui.add_sized(
+                                        [edit_w, 26.0],
+                                        egui::TextEdit::singleline(&mut self.sp_text[i])
+                                            .font(FontId::monospace(13.5))
+                                            .horizontal_align(egui::Align::Center),
+                                    );
+                                    let enter_pressed = resp.lost_focus() || (resp.has_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter)));
+                                    if enter_pressed {
+                                        if let Ok(parsed) = self.sp_text[i].trim().parse::<f64>() {
+                                            self.sp[i] = parsed.clamp(lo, hi);
+                                        }
+                                        self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+                                    }
+
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new("+").size(14.0).color(C_TEXT))
+                                                .fill(C_BTN_BG)
+                                                .stroke(Stroke::new(1.0_f32, C_BORDER_HI))
+                                                .rounding(Rounding::same(2.0))
+                                                .min_size(btn_s),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.sp[i] = (self.sp[i] + step).clamp(lo, hi);
+                                        self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+                                    }
+
+                                    if !unit.is_empty() {
+                                        ui.add_sized([28.0, 26.0], egui::Label::new(RichText::new(unit).monospace().size(12.5).color(C_MUTED)));
+                                    }
+                                });
                                 ui.end_row();
                             }
                         });
@@ -847,24 +1330,24 @@ impl eframe::App for HeavenJoApp {
 
         let lang = self.lang;
 
-        // ==================== 1. FLAT 34px INDUSTRIAL TOP TOOLBAR ====================
+        // ==================== 1. FLAT 42px INDUSTRIAL TOP TOOLBAR ====================
         let top_frame = egui::Frame::none()
             .fill(C_BAR_BG)
             .stroke(Stroke::new(1.0_f32, C_BORDER))
-            .inner_margin(Margin::symmetric(10.0, 0.0));
+            .inner_margin(Margin::symmetric(12.0, 0.0));
         egui::TopBottomPanel::top("top_bar")
-            .exact_height(34.0)
+            .exact_height(42.0)
             .frame(top_frame)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
-                    // Left: Brand + Airframe + Scene + XML
-                    ui.label(RichText::new("HeavenJo").size(13.0).strong().color(C_TEXT_HI));
+                    ui.label(RichText::new("HeavenJo").size(15.5).strong().color(C_TEXT_HI));
                     ui.add_space(4.0);
 
                     let mut reload = false;
+                    let af_label = short_name(&self.airframe);
                     egui::ComboBox::from_id_salt("af_cmb")
-                        .width(62.0)
-                        .selected_text(RichText::new(&self.airframe).monospace().size(11.5))
+                        .width(84.0)
+                        .selected_text(RichText::new(af_label).monospace().size(13.0))
                         .show_ui(ui, |ui| {
                             for af in ["x500", "iris"] {
                                 if ui.selectable_label(self.airframe == af, af).clicked() {
@@ -874,13 +1357,10 @@ impl eframe::App for HeavenJoApp {
                             }
                         });
 
-                    let sc_label = std::path::Path::new(&self.scene)
-                        .file_name()
-                        .map(|s| s.to_string_lossy().to_string())
-                        .unwrap_or_else(|| self.scene.clone());
+                    let sc_label = short_name(&self.scene);
                     egui::ComboBox::from_id_salt("sc_cmb")
-                        .width(134.0)
-                        .selected_text(RichText::new(sc_label).monospace().size(11.5))
+                        .width(156.0)
+                        .selected_text(RichText::new(sc_label).monospace().size(13.0))
                         .show_ui(ui, |ui| {
                             for sc in ["slalom_tilted_gap", "courtyard_pillars"] {
                                 if ui.selectable_label(self.scene == sc, sc).clicked() {
@@ -890,13 +1370,15 @@ impl eframe::App for HeavenJoApp {
                             }
                         });
 
-                    if flat_button(ui, "XML", false)
-                        .on_hover_text(lang.t("导入自定义 MuJoCo XML", "Import Custom MuJoCo XML"))
+                    if flat_button(ui, lang.t("导入 XML", "XML"), false)
+                        .on_hover_text(lang.t(
+                            "自适应导入 MuJoCo XML：自动识别纯场景 / 自定义机型 / 完整联合场景",
+                            "Adaptive XML Import: auto-detects Scene-only, Airframe-only, or Combined XML",
+                        ))
                         .clicked()
                     {
                         if let Some(path) = rfd::FileDialog::new().add_filter("MuJoCo XML", &["xml"]).pick_file() {
-                            self.scene = path.to_string_lossy().to_string();
-                            reload = true;
+                            self.import_xml_adaptive(path);
                         }
                     }
                     if reload {
@@ -905,11 +1387,11 @@ impl eframe::App for HeavenJoApp {
 
                     ui.separator();
 
-                    // Center: Disciplined Transport & Flight Actions
+                    // Transport & Flight Actions
                     let play_lbl = if self.running {
-                        lang.t("⏸ 暂停", "⏸ Pause")
+                        lang.t("暂停", "Pause")
                     } else {
-                        lang.t("▶ 运行", "▶ Play")
+                        lang.t("运行", "Play")
                     };
                     if flat_button(ui, play_lbl, self.running).clicked() {
                         self.running = !self.running;
@@ -928,15 +1410,15 @@ impl eframe::App for HeavenJoApp {
                     }
 
                     egui::ComboBox::from_id_salt("spd_cmb")
-                        .width(46.0)
-                        .selected_text(RichText::new(format!("{}×", self.speed_mult)).monospace().size(11.5))
+                        .width(56.0)
+                        .selected_text(RichText::new(format!("{}×", self.speed_mult)).monospace().size(13.0))
                         .show_ui(ui, |ui| {
                             for m in [1usize, 2, 5, 10] {
                                 ui.selectable_value(&mut self.speed_mult, m, format!("{m}×"));
                             }
                         });
 
-                    // Right: Language + Inspector Toggle + Compact Status Indicator
+                    // Right: Language + Inspector Toggle + Status Pill
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let lang_lbl = match self.lang {
                             Lang::Zh => "中文",
@@ -953,7 +1435,6 @@ impl eframe::App for HeavenJoApp {
                             self.show_inspector = !self.show_inspector;
                         }
 
-                        // Compact flat status badge
                         let (dot_col, st_txt) = match self.backend_mode {
                             BackendMode::ManualSoftPx4 => {
                                 if self.quad.state.crashed {
@@ -964,7 +1445,10 @@ impl eframe::App for HeavenJoApp {
                                     (C_MUTED, lang.t("待命", "IDLE").to_string())
                                 }
                             }
-                            BackendMode::MavlinkSoftPx4 => (C_MAV, format!(":14540 {}", self.mav_server.fsm.as_str())),
+                            BackendMode::MavlinkSoftPx4 => (
+                                if self.mav_server.client_connected() { C_OK } else { C_MAV },
+                                format!(":14540 {}", self.mav_server.fsm.as_str()),
+                            ),
                             BackendMode::Wsl2Px4Sitl => {
                                 if self.hil_bridge.connected {
                                     (C_OK, "SITL :4560".to_string())
@@ -977,26 +1461,26 @@ impl eframe::App for HeavenJoApp {
                             .fill(C_INPUT_BG)
                             .stroke(Stroke::new(1.0_f32, C_BORDER))
                             .rounding(Rounding::same(2.0))
-                            .inner_margin(Margin::symmetric(7.0, 2.5))
+                            .inner_margin(Margin::symmetric(9.0, 4.0))
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.spacing_mut().item_spacing.x = 5.0;
-                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
-                                    ui.painter().circle_filled(r.center(), 3.0, dot_col);
-                                    ui.label(RichText::new(st_txt).size(11.5).color(C_TEXT));
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(7.0), Sense::hover());
+                                    ui.painter().circle_filled(r.center(), 3.5, dot_col);
+                                    ui.label(RichText::new(st_txt).size(13.0).color(C_TEXT));
                                 });
                             });
                     });
                 });
             });
 
-        // ==================== 2. FLAT 24px STATUS BAR ====================
+        // ==================== 2. FLAT 28px STATUS BAR ====================
         let bot_frame = egui::Frame::none()
             .fill(C_BAR_BG)
             .stroke(Stroke::new(1.0_f32, C_BORDER))
-            .inner_margin(Margin::symmetric(10.0, 0.0));
+            .inner_margin(Margin::symmetric(12.0, 0.0));
         egui::TopBottomPanel::bottom("status_bar")
-            .exact_height(24.0)
+            .exact_height(28.0)
             .frame(bot_frame)
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
@@ -1006,7 +1490,7 @@ impl eframe::App for HeavenJoApp {
                     );
                     ui.label(
                         RichText::new(format!("{}   |   {}", self.status_msg, hint))
-                            .size(11.0)
+                            .size(12.5)
                             .color(C_MUTED),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1016,7 +1500,7 @@ impl eframe::App for HeavenJoApp {
                                 self.last_vp_res.0, self.last_vp_res.1, self.fps_ema
                             ))
                             .monospace()
-                            .size(11.0)
+                            .size(12.5)
                             .color(C_MUTED),
                         );
                     });
@@ -1031,14 +1515,14 @@ impl eframe::App for HeavenJoApp {
                 .inner_margin(Margin::ZERO);
             egui::SidePanel::right("inspector_panel")
                 .resizable(true)
-                .default_width(298.0)
-                .min_width(264.0)
-                .max_width(420.0)
+                .default_width(356.0)
+                .min_width(316.0)
+                .max_width(480.0)
                 .frame(insp_frame)
                 .show(ctx, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
 
-                    // Flat 2-Tab Bar with 2px bottom accent underline
+                    // Flat 34px 2-Tab Bar with 2px bottom accent underline
                     let tab_w = ui.available_width() * 0.5;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
@@ -1047,7 +1531,7 @@ impl eframe::App for HeavenJoApp {
                             (InspectorTab::PlotsRotors, "遥测与电机", "Plots & Rotors"),
                         ] {
                             let active = self.inspector_tab == tab;
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab_w, 28.0), Sense::click());
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab_w, 34.0), Sense::click());
                             if resp.clicked() {
                                 self.inspector_tab = tab;
                             }
@@ -1061,7 +1545,7 @@ impl eframe::App for HeavenJoApp {
                                 rect.center(),
                                 Align2::CENTER_CENTER,
                                 lang.t(zh, en),
-                                FontId::proportional(12.0),
+                                FontId::proportional(14.0),
                                 if active { C_TEXT_HI } else { C_MUTED },
                             );
                         }
@@ -1079,10 +1563,10 @@ impl eframe::App for HeavenJoApp {
                                         .fill(C_BG_DEEP)
                                         .stroke(Stroke::new(1.0_f32, C_BORDER_HI))
                                         .rounding(Rounding::same(2.0))
-                                        .inner_margin(Margin::same(1.5))
+                                        .inner_margin(Margin::same(2.0))
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 2.0;
+                                                ui.spacing_mut().item_spacing.x = 3.0;
                                                 for (m, lbl) in [
                                                     (BackendMode::Wsl2Px4Sitl, "SITL"),
                                                     (BackendMode::MavlinkSoftPx4, "MAV"),
@@ -1091,13 +1575,13 @@ impl eframe::App for HeavenJoApp {
                                                     let on = self.backend_mode == m;
                                                     let btn = egui::Button::new(
                                                         RichText::new(lbl)
-                                                            .size(11.0)
+                                                            .size(12.5)
                                                             .color(if on { Color32::WHITE } else { C_MUTED }),
                                                     )
                                                     .fill(if on { C_ACCENT } else { Color32::TRANSPARENT })
                                                     .stroke(Stroke::NONE)
                                                     .rounding(Rounding::same(1.5))
-                                                    .min_size(Vec2::new(0.0, 17.0));
+                                                    .min_size(Vec2::new(0.0, 22.0));
                                                     if ui.add(btn).clicked() {
                                                         desired_backend = m;
                                                     }
@@ -1109,23 +1593,23 @@ impl eframe::App for HeavenJoApp {
                                     self.switch_backend(desired_backend);
                                 }
                                 if self.sec_ctrl {
-                                    self.render_control_properties(ui);
+                                    self.render_control_properties(ctx, ui);
                                 }
 
                                 // Section 2: Onboard Vision (FPV RGB + D435i Depth)
                                 section_header(ui, &mut self.sec_vision, lang.t("机载视觉", "Onboard Vision"), |ui| {
-                                    ui.checkbox(&mut self.show_vision, RichText::new(lang.t("预览", "Live")).size(11.0).color(C_MUTED));
+                                    ui.checkbox(&mut self.show_vision, RichText::new(lang.t("预览", "Live")).size(12.5).color(C_MUTED));
                                 });
                                 if self.sec_vision && self.show_vision {
-                                    egui::Frame::none().inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+                                    egui::Frame::none().inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
                                         let avail = ui.available_width();
-                                        let w_img = ((avail - 8.0) * 0.5).max(96.0);
-                                        let h_img = (w_img * 0.75).min(110.0);
+                                        let w_img = ((avail - 10.0) * 0.5).max(110.0);
+                                        let h_img = (w_img * 0.75).min(130.0);
                                         ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            ui.spacing_mut().item_spacing.x = 10.0;
                                             ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing.y = 3.0;
-                                                ui.label(RichText::new("FPV RGB").size(11.0).color(C_MUTED));
+                                                ui.spacing_mut().item_spacing.y = 4.0;
+                                                ui.label(RichText::new("FPV RGB").size(12.5).color(C_MUTED));
                                                 let (rect, _) = ui.allocate_exact_size(Vec2::new(w_img, h_img), Sense::hover());
                                                 ui.painter().rect_filled(rect, Rounding::same(2.0), C_TROUGH);
                                                 if let Some(ref tex) = self.fpv_tex {
@@ -1139,8 +1623,8 @@ impl eframe::App for HeavenJoApp {
                                                 ui.painter().rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, C_BORDER_HI));
                                             });
                                             ui.vertical(|ui| {
-                                                ui.spacing_mut().item_spacing.y = 3.0;
-                                                ui.label(RichText::new("D435i (0.5–10m)").size(11.0).color(C_MUTED));
+                                                ui.spacing_mut().item_spacing.y = 4.0;
+                                                ui.label(RichText::new("D435i (0.5–10m)").size(12.5).color(C_MUTED));
                                                 let (rect, _) = ui.allocate_exact_size(Vec2::new(w_img, h_img), Sense::hover());
                                                 ui.painter().rect_filled(rect, Rounding::same(2.0), C_TROUGH);
                                                 if let Some(ref tex) = self.depth_tex {
@@ -1159,21 +1643,29 @@ impl eframe::App for HeavenJoApp {
 
                                 // Section 3: Compact Engineering Rotors
                                 section_header(ui, &mut self.sec_motors, lang.t("电机转速", "Rotors"), |ui| {
-                                    ui.label(RichText::new("rad/s").monospace().size(11.0).color(C_MUTED));
+                                    ui.label(RichText::new("rad/s").monospace().size(12.5).color(C_MUTED));
                                 });
                                 if self.sec_motors {
                                     self.render_rotors_table(ui);
+                                }
+
+                                // Section 4: Flight State Summary (fills the inspector cleanly with high-value telemetry!)
+                                section_header(ui, &mut self.sec_state, lang.t("实时状态", "Flight State"), |ui| {
+                                    ui.label(RichText::new(self.spec.name.to_uppercase()).monospace().size(12.5).color(C_MUTED));
+                                });
+                                if self.sec_state {
+                                    self.render_flight_state_table(ui);
                                 }
                             }
 
                             InspectorTab::PlotsRotors => {
                                 let mut open_plots = true;
                                 section_header(ui, &mut open_plots, lang.t("遥测曲线", "Telemetry"), |_| {});
-                                egui::Frame::none().inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 6.0;
-                                    ui.label(RichText::new(lang.t("位置 NED & 净高 AGL (m)", "Position NED & AGL (m)")).size(11.0).color(C_MUTED));
+                                egui::Frame::none().inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 8.0;
+                                    ui.label(RichText::new(lang.t("位置 NED & 净高 AGL (m)", "Position NED & AGL (m)")).size(13.0).color(C_MUTED));
                                     Plot::new("plot_pos")
-                                        .height(155.0)
+                                        .height(185.0)
                                         .legend(Legend::default())
                                         .show(ui, |pui| {
                                             let pn: PlotPoints = self.t_buf.iter().zip(self.pos_buf[0].iter()).map(|(&t, &v)| [t, v]).collect();
@@ -1185,9 +1677,9 @@ impl eframe::App for HeavenJoApp {
                                         });
 
                                     ui.add_space(4.0);
-                                    ui.label(RichText::new(lang.t("姿态 RPY (°)", "Attitude RPY (deg)")).size(11.0).color(C_MUTED));
+                                    ui.label(RichText::new(lang.t("姿态 RPY (°)", "Attitude RPY (deg)")).size(13.0).color(C_MUTED));
                                     Plot::new("plot_att")
-                                        .height(155.0)
+                                        .height(185.0)
                                         .legend(Legend::default())
                                         .show(ui, |pui| {
                                             let rl: PlotPoints = self.t_buf.iter().zip(self.rpy_buf[0].iter()).map(|(&t, &v)| [t, v]).collect();
@@ -1200,7 +1692,7 @@ impl eframe::App for HeavenJoApp {
                                 });
 
                                 section_header(ui, &mut self.sec_motors, lang.t("电机转速", "Rotors"), |ui| {
-                                    ui.label(RichText::new("rad/s").monospace().size(11.0).color(C_MUTED));
+                                    ui.label(RichText::new("rad/s").monospace().size(12.5).color(C_MUTED));
                                 });
                                 if self.sec_motors {
                                     self.render_rotors_table(ui);
@@ -1312,7 +1804,7 @@ impl eframe::App for HeavenJoApp {
                     );
                 }
 
-                // Top-Left Minimal 2-Line UE5 Viewport Stats (no heavy card!)
+                // Top-Left Clean 2-Line UE5 Viewport Stats (comfortable 13px monospace)
                 let st = self.quad.state;
                 let rpy = st.euler_rpy();
                 let agl = (-st.pos_ned[2] - self.spec.landing_gear_height).max(0.0);
@@ -1340,36 +1832,36 @@ impl eframe::App for HeavenJoApp {
                     rpy[1].to_degrees(),
                     rpy[2].to_degrees()
                 );
-                let font_m = FontId::monospace(11.5);
+                let font_m = FontId::monospace(13.0);
                 let g1 = ui.painter().layout_no_wrap(line1, font_m.clone(), if alert.is_empty() { C_TEXT_HI } else { C_ERR });
-                let g2 = ui.painter().layout_no_wrap(line2, font_m, Color32::from_rgb(205, 205, 205));
-                let box_w = g1.size().x.max(g2.size().x) + 16.0;
-                let box_h = g1.size().y + g2.size().y + 12.0;
-                let stat_rect = Rect::from_min_size(vp_rect.min + Vec2::new(10.0, 8.0), Vec2::new(box_w, box_h));
+                let g2 = ui.painter().layout_no_wrap(line2, font_m, Color32::from_rgb(212, 212, 212));
+                let box_w = g1.size().x.max(g2.size().x) + 20.0;
+                let box_h = g1.size().y + g2.size().y + 14.0;
+                let stat_rect = Rect::from_min_size(vp_rect.min + Vec2::new(12.0, 10.0), Vec2::new(box_w, box_h));
                 ui.painter().rect_filled(
                     stat_rect,
                     Rounding::same(2.0),
-                    Color32::from_rgba_unmultiplied(18, 18, 18, 190),
+                    Color32::from_rgba_unmultiplied(18, 18, 18, 196),
                 );
-                ui.painter().galley(stat_rect.min + Vec2::new(8.0, 5.0), g1, C_TEXT_HI);
-                ui.painter().galley(stat_rect.min + Vec2::new(8.0, 21.0), g2, C_TEXT);
+                ui.painter().galley(stat_rect.min + Vec2::new(10.0, 6.0), g1, C_TEXT_HI);
+                ui.painter().galley(stat_rect.min + Vec2::new(10.0, 6.0 + 18.0), g2, C_TEXT);
             });
 
-        // Top-Right Slim Flat UE5 Viewport Camera Toolbar (Foreground Area over Viewport!)
+        // Top-Right Slim Flat UE5 Viewport Camera Toolbar (comfortable 13px text)
         if vp_rect_out.width() > 100.0 {
             egui::Area::new(Id::new("vp_cam_toolbar"))
                 .order(Order::Foreground)
-                .fixed_pos(Pos2::new(vp_rect_out.max.x - 10.0, vp_rect_out.min.y + 8.0))
+                .fixed_pos(Pos2::new(vp_rect_out.max.x - 12.0, vp_rect_out.min.y + 10.0))
                 .pivot(Align2::RIGHT_TOP)
                 .show(ctx, |ui| {
                     egui::Frame::none()
-                        .fill(Color32::from_rgba_unmultiplied(27, 27, 27, 232))
+                        .fill(Color32::from_rgba_unmultiplied(27, 27, 27, 236))
                         .stroke(Stroke::new(1.0_f32, C_BORDER_HI))
                         .rounding(Rounding::same(2.0))
-                        .inner_margin(Margin::symmetric(5.0, 3.0))
+                        .inner_margin(Margin::symmetric(6.0, 4.0))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
+                                ui.spacing_mut().item_spacing.x = 4.0;
                                 for (m, zh, en) in [
                                     (CameraMode::Follow, "跟随", "Follow"),
                                     (CameraMode::Orbit, "自由", "Orbit"),
@@ -1380,13 +1872,13 @@ impl eframe::App for HeavenJoApp {
                                     let on = self.cam_mode == m;
                                     let btn = egui::Button::new(
                                         RichText::new(lang.t(zh, en))
-                                            .size(11.5)
+                                            .size(13.0)
                                             .color(if on { Color32::WHITE } else { C_TEXT }),
                                     )
                                     .fill(if on { C_ACCENT } else { Color32::TRANSPARENT })
                                     .stroke(Stroke::NONE)
                                     .rounding(Rounding::same(2.0))
-                                    .min_size(Vec2::new(0.0, 20.0));
+                                    .min_size(Vec2::new(0.0, 24.0));
                                     if ui.add(btn).clicked() {
                                         self.cam_mode = m;
                                         if m == CameraMode::Chase {
@@ -1397,10 +1889,10 @@ impl eframe::App for HeavenJoApp {
                                 ui.separator();
                                 if ui
                                     .add(
-                                        egui::Button::new(RichText::new(lang.t("聚焦", "Focus")).size(11.5).color(C_MUTED))
+                                        egui::Button::new(RichText::new(lang.t("聚焦", "Focus")).size(13.0).color(C_MUTED))
                                             .fill(Color32::TRANSPARENT)
                                             .stroke(Stroke::NONE)
-                                            .min_size(Vec2::new(0.0, 20.0)),
+                                            .min_size(Vec2::new(0.0, 24.0)),
                                     )
                                     .clicked()
                                 {
@@ -1411,13 +1903,13 @@ impl eframe::App for HeavenJoApp {
                                     .add(
                                         egui::Button::new(
                                             RichText::new(lang.t("碰撞体", "Col"))
-                                                .size(11.5)
+                                                .size(13.0)
                                                 .color(if self.show_collision { Color32::WHITE } else { C_MUTED }),
                                         )
                                         .fill(if self.show_collision { C_BTN_HOV } else { Color32::TRANSPARENT })
                                         .stroke(Stroke::NONE)
                                         .rounding(Rounding::same(2.0))
-                                        .min_size(Vec2::new(0.0, 20.0)),
+                                        .min_size(Vec2::new(0.0, 24.0)),
                                     )
                                     .clicked()
                                 {
@@ -1427,12 +1919,12 @@ impl eframe::App for HeavenJoApp {
                                     .add(
                                         egui::Button::new(
                                             RichText::new(lang.t("撞机", "Crash"))
-                                                .size(11.5)
+                                                .size(13.0)
                                                 .color(if self.crash_physics { C_OK } else { C_MUTED }),
                                         )
                                         .fill(Color32::TRANSPARENT)
                                         .stroke(Stroke::NONE)
-                                        .min_size(Vec2::new(0.0, 20.0)),
+                                        .min_size(Vec2::new(0.0, 24.0)),
                                     )
                                     .clicked()
                                 {
@@ -1447,6 +1939,9 @@ impl eframe::App for HeavenJoApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&egui_glow::glow::Context>) {
+        if let Some(mut c) = self.demo_child.take() {
+            let _ = c.kill();
+        }
         self.mav_server.stop();
         self.hil_bridge.stop();
         if let Ok(mut guard) = self.mj.lock() {
@@ -1462,8 +1957,8 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("HeavenJo — Native Rust MuJoCo Quadrotor Studio")
-            .with_inner_size([1400.0, 820.0])
-            .with_min_inner_size([960.0, 600.0]),
+            .with_inner_size([1440.0, 860.0])
+            .with_min_inner_size([1020.0, 640.0]),
         depth_buffer: 24,
         multisampling: 4,
         ..Default::default()

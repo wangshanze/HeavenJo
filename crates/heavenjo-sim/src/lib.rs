@@ -267,5 +267,15 @@ mod tests {
         let dmin = fdep.iter().copied().fold(f32::INFINITY, f32::min);
         let dmax = fdep.iter().copied().fold(0.0_f32, f32::max);
         assert!(dmax - dmin > 0.5, "FPV depth has no range: {dmin}..{dmax}");
+
+        // Verify adaptive XML role auto-detection (SceneOnly vs AirframeOnly)
+        let x500_path = composer::resolve_airframe_xml("x500").unwrap();
+        let iris_path = composer::resolve_airframe_xml("iris").unwrap();
+        let s1_path = composer::resolve_scene_path("slalom_tilted_gap").unwrap();
+        let s2_path = composer::resolve_scene_path("courtyard_pillars").unwrap();
+        assert_eq!(composer::detect_xml_kind(&x500_path).unwrap(), composer::XmlKind::AirframeOnly);
+        assert_eq!(composer::detect_xml_kind(&iris_path).unwrap(), composer::XmlKind::AirframeOnly);
+        assert_eq!(composer::detect_xml_kind(&s1_path).unwrap(), composer::XmlKind::SceneOnly);
+        assert_eq!(composer::detect_xml_kind(&s2_path).unwrap(), composer::XmlKind::SceneOnly);
     }
 }

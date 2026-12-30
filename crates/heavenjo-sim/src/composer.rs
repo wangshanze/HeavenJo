@@ -120,21 +120,82 @@ fn extract_top_level_inner(xml: &str, tag: &str) -> Option<String> {
     }
 }
 
+/// Auto-detected role of an imported MuJoCo `.xml` file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum XmlKind {
+    /// Arena/world without a `<body name="drone">` (injects currently selected airframe).
+    SceneOnly,
+    /// Standalone quadrotor airframe fragment (keeps current scene, swaps drone model).
+    AirframeOnly,
+    /// Complete scene that already includes both environment/floor and `<body name="drone">`.
+    Combined,
+}
+
+/// Inspect a MuJoCo MJCF file's `<worldbody>` to automatically decide whether it is a
+/// Scene, an Airframe, or a Combined scene+drone file.
+pub fn detect_xml_kind(path: &Path) -> Result<XmlKind, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let doc = roxmltree::Document::parse(&raw).map_err(|e| format!("Invalid XML {}: {e}", path.display()))?;
+    let Some(wb) = doc.root_element().children().find(|n| n.has_tag_name("worldbody")) else {
+        return Ok(XmlKind::SceneOnly);
+    };
+
+    let mut has_drone_body = false;
+    let mut top_bodies = 0usize;
+    let mut has_env_geom = false;
+    let mut has_light = false;
+
+    for child in wb.children().filter(|n| n.is_element()) {
+        if child.has_tag_name("body") {
+            top_bodies += 1;
+            let name = child.attribute("name").unwrap_or("").to_ascii_lowercase();
+            if name == "drone" || name.contains("quad") || name.contains("uav") || name == "x500" || name == "iris" {
+                has_drone_body = true;
+            }
+        } else if child.has_tag_name("geom") {
+            has_env_geom = true;
+        } else if child.has_tag_name("light") {
+            has_light = true;
+        }
+    }
+
+    if has_drone_body {
+        if has_env_geom || has_light || top_bodies > 1 {
+            Ok(XmlKind::Combined)
+        } else {
+            Ok(XmlKind::AirframeOnly)
+        }
+    } else if !has_env_geom && !has_light && top_bodies == 1 {
+        // Single isolated body with no floor/lights/obstacles -> treat as custom airframe
+        Ok(XmlKind::AirframeOnly)
+    } else {
+        Ok(XmlKind::SceneOnly)
+    }
+}
+
 /// Insert `snippet` right before the closing tag of a TOP-LEVEL child of `<mujoco>` (nested-tag safe!).
+/// If `<tag>` does not exist yet in the scene XML, creates `<tag>...</tag>` right after `<mujoco ...>`.
 fn insert_into_top_level(xml: &mut String, tag: &str, snippet: &str) {
     let insert_pos = {
         let Ok(doc) = roxmltree::Document::parse(xml) else {
             return;
         };
-        let Some(node) = doc.root_element().children().find(|n| n.has_tag_name(tag)) else {
-            return;
-        };
-        let range = node.range();
-        let close_tag = format!("</{tag}>");
-        xml[range.clone()].rfind(&close_tag).map(|rel| range.start + rel)
+        doc.root_element()
+            .children()
+            .find(|n| n.has_tag_name(tag))
+            .and_then(|node| {
+                let range = node.range();
+                let close_tag = format!("</{tag}>");
+                xml[range.clone()].rfind(&close_tag).map(|rel| range.start + rel)
+            })
     };
     if let Some(pos) = insert_pos {
         xml.insert_str(pos, &format!("\n{snippet}\n"));
+    } else if let Some(mj_start) = xml.find("<mujoco") {
+        if let Some(rel_end) = xml[mj_start..].find('>') {
+            let pos = mj_start + rel_end + 1;
+            xml.insert_str(pos, &format!("\n<{tag}>\n{snippet}\n</{tag}>\n"));
+        }
     }
 }
 

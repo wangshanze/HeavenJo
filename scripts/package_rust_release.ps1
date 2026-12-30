@@ -31,8 +31,10 @@ foreach ($dll in $vcDlls) {
     }
 }
 
-# Bundle built-in airframes (x500, iris) and scenes + license
+# Bundle built-in airframes (x500, iris), scenes, MAVLink demo script & license
 Copy-Item (Join-Path $root "assets") -Destination (Join-Path $out "assets") -Recurse -Force
+New-Item -ItemType Directory -Force -Path (Join-Path $out "examples") | Out-Null
+Copy-Item (Join-Path $root "examples\02_mavlink_offboard_demo.py") -Destination (Join-Path $out "examples") -Force
 Copy-Item (Join-Path $root "LICENSE") -Destination $out -Force
 
 # Write concise Chinese + English quick-start guide
@@ -43,19 +45,23 @@ $readme = @"
 ====================================================================
 
 [快速上手 / Quick Start]
-1. 双击 HeavenJo.exe 即可启动（零 Python、零 ROS、零 Gazebo 依赖）。
-2. 点顶部绿色「起飞 1.5m」按钮（或按 R 键）从地面起飞悬停。
+1. 双击 HeavenJo.exe 即可启动（零 ROS、零 Gazebo 依赖，原生 4x MSAA HiDPI）。
+2. 点顶部「起飞」按钮（或按 R 键）从地面起飞至 1.5m 悬停。
 3. 鼠标与键盘操作：
    - 左键拖动：360° 旋转视角 (Orbit)
    - 右键 / 中键 / Shift+左键拖动：平移视角 (Pan)
    - 滚轮：缩放 (Zoom)
    - 双击 3D 画面：聚焦无人机 (Focus)
    - W/S/A/D：水平飞行 | R/F：上升/下降 | Q/E：偏航旋转
-4. 三种飞控模式（左侧「控制源与飞控模式」下拉框）：
-   - ① 界面手控（内置软 PX4）：手动期望面板 + 键盘直接飞
-   - ② 外部脚本（UDP 14540）：你的 pymavlink 脚本连 udpin:0.0.0.0:14540
-   - ③ 真 PX4 仿真（WSL2 SITL :4560）：通过 TCP 4560 锁步连接 WSL2 真实 PX4 固件
-5. 右上角可一键切换 中文 / English。
+4. 顶部「导入 XML」支持自适应识别：
+   - 纯场景 XML -> 保留当前机型并自动注入
+   - 纯机型 XML -> 保留当前场景并替换飞机模型
+   - 完整场景+飞机 XML -> 原样加载
+5. 右侧检查器「控制」支持三种飞控模式：
+   - 手控：内置软 PX4（支持直接输入数值或 +/- 步进，以及键盘试飞）
+   - MAV：开放虚拟 PX4 UDP :14540，可一键运行示例脚本或连接你自己的 pymavlink 代码
+   - SITL：开放 TCP :4560 锁步桥，支持一键检测并启动 WSL2 真实 PX4 固件
+6. 顶栏右上角可一键切换 中文 / EN 或收起检查器全屏查看 3D 视口。
 
 GitHub: https://github.com/wangshanze/HeavenJo
 "@
