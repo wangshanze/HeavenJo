@@ -52,7 +52,7 @@ from heavenjo.core import (
     get_airframe_spec,
 )
 from heavenjo.core.frames import ned_to_mujoco_pos
-from heavenjo.mavlink import PX4HILBridge, PX4HILConfig, VirtualPX4Server
+from heavenjo.mavlink import FlightFSM, PX4HILBridge, PX4HILConfig, VirtualPX4Server
 from heavenjo.sim import BUILTIN_SCENES, MuJoCoVisualBackend
 from .i18n import Translator
 from .recorder import FlightRecorder
@@ -816,6 +816,14 @@ class HeavenJoMainWindow(QMainWindow):
 
     def _on_quick_takeoff(self) -> None:
         self.quad.state.armed = True
+        if self._use_mavlink_udp:
+            p = self.quad.state.pos_ned
+            self.mav_server.armed = True
+            self.mav_server.takeoff_target_ned = np.array([p[0], p[1], -1.5], dtype=np.float64)
+            self.mav_server.hold_yaw = self.quad.state.euler_rpy[2]
+            self.mav_server.fsm = FlightFSM.TAKEOFF
+            self._refresh_status_pill()
+            return
         self.cmb_mode.setCurrentText("position")
         p = self.quad.state.pos_ned
         self._sp_spins[0].setValue(float(p[0]))
@@ -823,6 +831,14 @@ class HeavenJoMainWindow(QMainWindow):
         self._sp_spins[2].setValue(-1.5)
 
     def _on_quick_hover(self) -> None:
+        if self._use_mavlink_udp:
+            p = self.quad.state.pos_ned
+            self.mav_server.armed = True
+            self.mav_server.hold_pos_ned = np.array([p[0], p[1], min(p[2], -0.5)], dtype=np.float64)
+            self.mav_server.hold_yaw = self.quad.state.euler_rpy[2]
+            self.mav_server.fsm = FlightFSM.HOLD
+            self._refresh_status_pill()
+            return
         self.cmb_mode.setCurrentText("position")
         p = self.quad.state.pos_ned
         self._sp_spins[0].setValue(float(p[0]))
@@ -830,6 +846,10 @@ class HeavenJoMainWindow(QMainWindow):
         self._sp_spins[2].setValue(float(min(p[2], -0.4)))
 
     def _on_quick_land(self) -> None:
+        if self._use_mavlink_udp:
+            self.mav_server.fsm = FlightFSM.LAND
+            self._refresh_status_pill()
+            return
         self.cmb_mode.setCurrentText("velocity")
         self._sp_spins[0].setValue(0.0)
         self._sp_spins[1].setValue(0.0)
@@ -841,10 +861,21 @@ class HeavenJoMainWindow(QMainWindow):
             self.btn_sitl.setChecked(False)
         self._use_mavlink_udp = checked
         if checked:
+            # Keep drone smoothly hovering in HOLD instead of suddenly disarming mid-air!
+            st = self.quad.state
+            if st.armed and not st.on_ground:
+                self.mav_server.armed = True
+                self.mav_server.hold_pos_ned = st.pos_ned.copy()
+                self.mav_server.hold_yaw = st.euler_rpy[2]
+                self.mav_server.fsm = FlightFSM.HOLD
             self.mav_server.start()
-            self.statusBar().showMessage("MAVLink UDP :14540 active — connect with udpin:0.0.0.0:14540")
+            self.statusBar().showMessage(
+                "虚拟 PX4 MAVLink :14540 已开启 — 保持悬停等待 pymavlink 脚本接入 (udpin:0.0.0.0:14540)"
+            )
         else:
             self.mav_server.stop()
+            # Re-arm cleanly for manual Soft PX4 flight when leaving MAVLink mode
+            self.quad.state.armed = True
         self._refresh_status_pill()
 
     def _on_toggle_wsl2_sitl(self, checked: bool) -> None:
@@ -853,10 +884,12 @@ class HeavenJoMainWindow(QMainWindow):
         self._use_wsl2_sitl = checked
         if checked:
             self.quad.reset(pos_ned=np.array([1.0, 0.0, 0.0]), hover_init=False, armed=False)
+            self._clear_telemetry_buffers()
             self.hil_bridge.start()
             self.statusBar().showMessage("WSL2 PX4 SITL TCP :4560 listening (Lockstep mode)")
         else:
             self.hil_bridge.stop()
+            self.quad.state.armed = True
             self.statusBar().showMessage("Returned to Built-in Soft PX4")
         self._refresh_status_pill()
 
@@ -1007,9 +1040,20 @@ class HeavenJoMainWindow(QMainWindow):
             self._update_telemetry(st, r, p, y)
             self._refresh_status_pill()
 
+    def _clear_telemetry_buffers(self) -> None:
+        self._t_buf.clear()
+        for d in self._pos_buf:
+            d.clear()
+        for d in self._rpy_buf:
+            d.clear()
+
     def _update_telemetry(self, st, roll_d: float, pitch_d: float, yaw_d: float) -> None:
         for i, bar in enumerate(self._mot_bars):
             bar.setValue(int(round(st.motor_omega[i])))
+
+        # Guard against backward time jumps on reset/mode switch
+        if self._t_buf and st.sim_time < self._t_buf[-1]:
+            self._clear_telemetry_buffers()
 
         self._t_buf.append(st.sim_time)
         self._pos_buf[0].append(st.pos_ned[0])

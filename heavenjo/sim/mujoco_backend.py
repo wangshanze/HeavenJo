@@ -130,10 +130,12 @@ class MuJoCoVisualBackend:
         return min_d, nearest
 
     def render_rgb(self, camera: str = "fpv_cam") -> np.ndarray:
-        """Render RGB image `(H, W, 3)` uint8 from specified camera."""
+        """Render RGB image `(H, W, 3)` uint8 from specified camera (hides debug collision group 3)."""
         if self._rgb_renderer is None:
             self._rgb_renderer = mujoco.Renderer(self.mj_model, height=self.rgb_size[0], width=self.rgb_size[1])
-        self._rgb_renderer.update_scene(self.mj_data, camera=camera)
+        opt = mujoco.MjvOption()
+        opt.geomgroup[3] = 0
+        self._rgb_renderer.update_scene(self.mj_data, camera=camera, scene_option=opt)
         return self._rgb_renderer.render().copy()
 
     def render_depth(self, camera: str = "fpv_cam") -> Tuple[np.ndarray, np.ndarray]:
@@ -141,7 +143,9 @@ class MuJoCoVisualBackend:
         if self._depth_renderer is None:
             self._depth_renderer = mujoco.Renderer(self.mj_model, height=self.depth_size[0], width=self.depth_size[1])
             self._depth_renderer.enable_depth_rendering()
-        self._depth_renderer.update_scene(self.mj_data, camera=camera)
+        opt = mujoco.MjvOption()
+        opt.geomgroup[3] = 0
+        self._depth_renderer.update_scene(self.mj_data, camera=camera, scene_option=opt)
         raw_depth = self._depth_renderer.render().astype(np.float32)
         raw_depth = np.nan_to_num(raw_depth, nan=self.depth_max_m, posinf=self.depth_max_m, neginf=0.0)
         raw_depth = np.clip(raw_depth, 0.0, self.depth_max_m)
