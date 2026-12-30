@@ -1,5 +1,5 @@
 //! HeavenJo Native Rust Desktop Studio (`HeavenJo.exe`).
-//! Zero-copy OpenGL GPU rendering of MuJoCo directly inside eframe/egui (120-144 FPS locked!).
+//! Industrial UE5 / NVIDIA Isaac Sim matte-charcoal layout with native 1:1 HiDPI 4x MSAA MuJoCo viewport.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use eframe::egui;
-use egui::{Color32, ColorImage, Pos2, Rect, RichText, Rounding, Sense, Stroke, TextureHandle, TextureOptions, Vec2};
+use egui::{
+    Align2, Color32, ColorImage, FontId, Id, Margin, Order, Pos2, Rect, RichText, Rounding, Sense, Stroke,
+    TextureHandle, TextureOptions, Vec2,
+};
 use egui_plot::{Legend, Line, Plot, PlotPoints};
 
 use heavenjo_core::frames::{ned_to_mujoco_pos, GRAVITY};
@@ -19,6 +22,27 @@ use heavenjo_core::{
 };
 use heavenjo_sim::MujocoSim;
 use i18n::Lang;
+
+// ==================== UE5 / NVIDIA Isaac Sim Neutral Matte Charcoal Tokens ====================
+const C_BG_DEEP: Color32 = Color32::from_rgb(21, 21, 21); // #151515
+const C_BAR_BG: Color32 = Color32::from_rgb(29, 29, 29); // #1D1D1D
+const C_PANEL_BG: Color32 = Color32::from_rgb(30, 30, 30); // #1E1E1E
+const C_TAB_OFF: Color32 = Color32::from_rgb(24, 24, 24); // #181818
+const C_SEC_HDR: Color32 = Color32::from_rgb(38, 38, 38); // #262626
+const C_INPUT_BG: Color32 = Color32::from_rgb(18, 18, 18); // #121212
+const C_TROUGH: Color32 = Color32::from_rgb(11, 11, 11); // #0B0B0B
+const C_BTN_BG: Color32 = Color32::from_rgb(39, 39, 39); // #272727
+const C_BTN_HOV: Color32 = Color32::from_rgb(49, 49, 49); // #313131
+const C_BORDER: Color32 = Color32::from_rgb(46, 46, 46); // #2E2E2E
+const C_BORDER_HI: Color32 = Color32::from_rgb(56, 56, 56); // #383838
+const C_TEXT: Color32 = Color32::from_rgb(220, 220, 220); // #DCDCDC
+const C_TEXT_HI: Color32 = Color32::from_rgb(242, 242, 242); // #F2F2F2
+const C_MUTED: Color32 = Color32::from_rgb(142, 142, 142); // #8E8E8E
+const C_ACCENT: Color32 = Color32::from_rgb(47, 124, 246); // #2F7CF6 UE5 Steel Blue
+const C_OK: Color32 = Color32::from_rgb(63, 185, 80); // #3FB950
+const C_WARN: Color32 = Color32::from_rgb(245, 158, 11); // #F59E0B
+const C_MAV: Color32 = Color32::from_rgb(167, 139, 250); // #A78BFA
+const C_ERR: Color32 = Color32::from_rgb(248, 81, 73); // #F85149
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BackendMode {
@@ -34,6 +58,12 @@ enum CameraMode {
     Overview,
     Chase,
     Fpv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InspectorTab {
+    CtrlVision,
+    PlotsRotors,
 }
 
 fn depth_to_color_image(depth_m: &[f32], w: usize, h: usize, min_m: f32, max_m: f32) -> ColorImage {
@@ -52,6 +82,42 @@ fn depth_to_color_image(depth_m: &[f32], w: usize, h: usize, min_m: f32, max_m: 
 
 fn rgb_to_color_image(rgb: &[u8], w: usize, h: usize) -> ColorImage {
     ColorImage::from_rgb([w, h], rgb)
+}
+
+fn flat_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
+    let fill = if active { C_ACCENT } else { C_BTN_BG };
+    let stroke_col = if active { Color32::from_rgb(59, 134, 255) } else { C_BORDER_HI };
+    let txt_col = if active { Color32::WHITE } else { C_TEXT };
+    ui.add(
+        egui::Button::new(RichText::new(text).size(12.0).color(txt_col))
+            .fill(fill)
+            .stroke(Stroke::new(1.0_f32, stroke_col))
+            .rounding(Rounding::same(2.0))
+            .min_size(Vec2::new(0.0, 22.0)),
+    )
+}
+
+fn section_header(
+    ui: &mut egui::Ui,
+    open: &mut bool,
+    title: &str,
+    right_slot: impl FnOnce(&mut egui::Ui),
+) {
+    let frame = egui::Frame::none()
+        .fill(C_SEC_HDR)
+        .stroke(Stroke::new(1.0_f32, C_BORDER))
+        .inner_margin(Margin::symmetric(8.0, 4.0));
+    frame.show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let arrow = if *open { "▾" } else { "▸" };
+            let lbl = RichText::new(format!("{arrow}  {title}")).size(12.0).strong().color(C_TEXT_HI);
+            if ui.add(egui::Label::new(lbl).sense(Sense::click())).clicked() {
+                *open = !*open;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right_slot);
+        });
+    });
 }
 
 struct HeavenJoApp {
@@ -74,15 +140,21 @@ struct HeavenJoApp {
     running: bool,
     speed_mult: usize,
     control_mode: ControlMode,
-    sp: [f64; 4], // UI setpoints (deg for angles/rates)
+    sp: [f64; 4],
     manual_landing: bool,
     crash_physics: bool,
     show_collision: bool,
-    show_right_panel: bool,
-    show_vision: bool,
     last_hit_name: String,
 
-    // Camera state (pure analytical spherical orbit/pan/zoom + horizon-leveled Chase)
+    // UE5 / Isaac Sim Single-Right Inspector state
+    show_inspector: bool,
+    inspector_tab: InspectorTab,
+    sec_ctrl: bool,
+    sec_vision: bool,
+    sec_motors: bool,
+    show_vision: bool,
+
+    // Camera state
     cam_mode: CameraMode,
     lookat: [f64; 3],
     cam_dist: f64,
@@ -91,18 +163,19 @@ struct HeavenJoApp {
     chase_lookat: [f64; 3],
     chase_yaw: f64,
 
-    // GPU textures (updated cleanly from dedicated WGL Compatibility context!)
+    // GPU textures
     vp_tex: Option<TextureHandle>,
     fpv_tex: Option<TextureHandle>,
     depth_tex: Option<TextureHandle>,
     last_vision_t: Instant,
+    last_vp_res: (usize, usize),
 
     // Timing & FPS
     last_wall: Instant,
     phys_accum: f64,
     fps_ema: f64,
 
-    // Telemetry ring buffers (last 300 points)
+    // Telemetry ring buffers
     t_buf: VecDeque<f64>,
     pos_buf: [VecDeque<f64>; 3],
     rpy_buf: [VecDeque<f64>; 3],
@@ -119,14 +192,14 @@ impl HeavenJoApp {
         let spec = AirframeSpec::x500();
         let mut quad = Quad6DoF::new(spec.clone());
         let mut ctrl = SoftPX4Controller::new(&spec);
-        // Realistic default: spawn resting on the floor (DISARMED standby)
+        // Realistic default: spawn resting on ground (DISARMED standby)
         quad.reset([1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
         ctrl.reset(0.0);
 
         let (mj_opt, status_msg) = match MujocoSim::load(&scene, &airframe) {
             Ok(mut sim) => {
                 sim.sync_pose_ned(quad.state.pos_ned, quad.state.quat_frd_to_ned);
-                (Some(sim), format!("Loaded {airframe} ({}) | {scene}", spec.px4_airframe_id))
+                (Some(sim), format!("{} ({}) · {}", spec.name, spec.px4_airframe_id, scene))
             }
             Err(e) => (None, format!("MuJoCo load error: {e}")),
         };
@@ -153,9 +226,13 @@ impl HeavenJoApp {
             manual_landing: false,
             crash_physics: true,
             show_collision: false,
-            show_right_panel: true,
-            show_vision: true,
             last_hit_name: String::new(),
+            show_inspector: true,
+            inspector_tab: InspectorTab::CtrlVision,
+            sec_ctrl: true,
+            sec_vision: true,
+            sec_motors: true,
+            show_vision: true,
             cam_mode: CameraMode::Follow,
             lookat: [init_mj[0], init_mj[1], init_mj[2] + 0.4],
             cam_dist: 6.2,
@@ -167,19 +244,28 @@ impl HeavenJoApp {
             fpv_tex: None,
             depth_tex: None,
             last_vision_t: now,
+            last_vp_res: (1280, 720),
             last_wall: now,
             phys_accum: 0.0,
             fps_ema: 60.0,
             t_buf: VecDeque::with_capacity(300),
-            pos_buf: [VecDeque::with_capacity(300), VecDeque::with_capacity(300), VecDeque::with_capacity(300)],
-            rpy_buf: [VecDeque::with_capacity(300), VecDeque::with_capacity(300), VecDeque::with_capacity(300)],
+            pos_buf: [
+                VecDeque::with_capacity(300),
+                VecDeque::with_capacity(300),
+                VecDeque::with_capacity(300),
+            ],
+            rpy_buf: [
+                VecDeque::with_capacity(300),
+                VecDeque::with_capacity(300),
+                VecDeque::with_capacity(300),
+            ],
             last_plot_t: now,
             last_mav_cmd: (ControlMode::Motor, [0.0; 5], false),
         }
     }
 
     fn setup_fonts_and_style(ctx: &egui::Context) {
-        // Load native Windows Microsoft YaHei font so Chinese characters render razor-sharp
+        // Load native Windows Microsoft YaHei font for crisp CJK rendering
         let mut fonts = egui::FontDefinitions::default();
         let font_candidates = [
             r"C:\Windows\Fonts\msyh.ttc",
@@ -190,27 +276,72 @@ impl HeavenJoApp {
         for path in font_candidates {
             if let Ok(bytes) = std::fs::read(path) {
                 fonts.font_data.insert("cjk".to_owned(), egui::FontData::from_owned(bytes));
-                fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0, "cjk".to_owned());
-                fonts.families.entry(egui::FontFamily::Monospace).or_default().push("cjk".to_owned());
+                fonts
+                    .families
+                    .entry(egui::FontFamily::Proportional)
+                    .or_default()
+                    .insert(0, "cjk".to_owned());
+                fonts
+                    .families
+                    .entry(egui::FontFamily::Monospace)
+                    .or_default()
+                    .push("cjk".to_owned());
                 break;
             }
         }
         ctx.set_fonts(fonts);
 
-        // Sleek dark aerospace palette
-        let mut visuals = egui::Visuals::dark();
-        visuals.panel_fill = Color32::from_rgb(13, 17, 23);
-        visuals.window_fill = Color32::from_rgb(17, 22, 31);
-        visuals.extreme_bg_color = Color32::from_rgb(11, 14, 20);
-        visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(17, 22, 31);
-        visuals.widgets.inactive.bg_fill = Color32::from_rgb(28, 35, 48);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 48, 66);
-        visuals.widgets.active.bg_fill = Color32::from_rgb(31, 111, 235);
-        visuals.selection.bg_fill = Color32::from_rgb(31, 111, 235);
-        visuals.widgets.inactive.rounding = Rounding::same(5.0);
-        visuals.widgets.hovered.rounding = Rounding::same(5.0);
-        visuals.widgets.active.rounding = Rounding::same(5.0);
-        ctx.set_visuals(visuals);
+        // UE5 / NVIDIA Isaac Sim Neutral Matte Charcoal Visuals (zero blue tint, crisp 2px corners)
+        let mut style = (*ctx.style()).clone();
+        style.spacing.item_spacing = Vec2::new(6.0, 4.0);
+        style.spacing.button_padding = Vec2::new(7.0, 2.5);
+        style.spacing.interact_size = Vec2::new(36.0, 20.0);
+        style.spacing.combo_height = 200.0;
+
+        let mut v = egui::Visuals::dark();
+        v.override_text_color = Some(C_TEXT);
+        v.panel_fill = C_PANEL_BG;
+        v.window_fill = C_PANEL_BG;
+        v.faint_bg_color = C_SEC_HDR;
+        v.extreme_bg_color = C_INPUT_BG;
+        v.window_rounding = Rounding::same(2.0);
+        v.menu_rounding = Rounding::same(2.0);
+        v.window_stroke = Stroke::new(1.0_f32, C_BORDER_HI);
+
+        v.widgets.noninteractive.bg_fill = C_PANEL_BG;
+        v.widgets.noninteractive.weak_bg_fill = C_PANEL_BG;
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, C_BORDER);
+        v.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, C_TEXT);
+        v.widgets.noninteractive.rounding = Rounding::same(2.0);
+
+        v.widgets.inactive.bg_fill = C_BTN_BG;
+        v.widgets.inactive.weak_bg_fill = C_BTN_BG;
+        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, C_BORDER_HI);
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, C_TEXT);
+        v.widgets.inactive.rounding = Rounding::same(2.0);
+
+        v.widgets.hovered.bg_fill = C_BTN_HOV;
+        v.widgets.hovered.weak_bg_fill = C_BTN_HOV;
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(76, 76, 76));
+        v.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, C_TEXT_HI);
+        v.widgets.hovered.rounding = Rounding::same(2.0);
+
+        v.widgets.active.bg_fill = C_ACCENT;
+        v.widgets.active.weak_bg_fill = C_ACCENT;
+        v.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(80, 148, 255));
+        v.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
+        v.widgets.active.rounding = Rounding::same(2.0);
+
+        v.widgets.open.bg_fill = C_SEC_HDR;
+        v.widgets.open.weak_bg_fill = C_SEC_HDR;
+        v.widgets.open.bg_stroke = Stroke::new(1.0_f32, C_ACCENT);
+        v.widgets.open.fg_stroke = Stroke::new(1.0_f32, C_TEXT_HI);
+        v.widgets.open.rounding = Rounding::same(2.0);
+
+        v.selection.bg_fill = C_ACCENT;
+        v.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+        style.visuals = v;
+        ctx.set_style(style);
     }
 
     fn reload_sim(&mut self) {
@@ -236,7 +367,7 @@ impl HeavenJoApp {
                 Ok(mut sim) => {
                     sim.sync_pose_ned(self.quad.state.pos_ned, self.quad.state.quat_frd_to_ned);
                     *guard = Some(sim);
-                    self.status_msg = format!("{} ({}) | {}", self.spec.name, self.spec.px4_airframe_id, self.scene);
+                    self.status_msg = format!("{} ({}) · {}", self.spec.name, self.spec.px4_airframe_id, self.scene);
                 }
                 Err(e) => self.status_msg = format!("Load error: {e}"),
             }
@@ -477,7 +608,7 @@ impl HeavenJoApp {
             }
         }
 
-        // Sync pose & exact collision response (mocap-vs-mocap + walls)
+        // Sync pose & exact collision response
         if let Ok(mut guard) = self.mj.lock() {
             if let Some(ref mut sim) = *guard {
                 sim.sync_pose_ned(self.quad.state.pos_ned, self.quad.state.quat_frd_to_ned);
@@ -513,6 +644,141 @@ impl HeavenJoApp {
             self.chase_lookat[k] = 0.78 * self.chase_lookat[k] + 0.22 * ctgt[k];
         }
     }
+
+    fn render_rotors_table(&self, ui: &mut egui::Ui) {
+        let max_w = self.spec.max_rot_velocity.max(1.0) as f32;
+        let names = ["M0 FR", "M1 RL", "M2 FL", "M3 RR"];
+        egui::Frame::none().inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+            let w_total = ui.available_width();
+            for (idx, name) in names.iter().enumerate() {
+                let wv = self.quad.state.motor_omega[idx] as f32;
+                let frac = (wv / max_w).clamp(0.0, 1.0);
+                ui.horizontal(|ui| {
+                    ui.add_sized([46.0, 16.0], egui::Label::new(RichText::new(*name).monospace().size(11.5).color(C_MUTED)));
+                    let bar_w = (w_total - 96.0).max(60.0);
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 7.0), Sense::hover());
+                    ui.painter().rect(rect, Rounding::same(1.0), C_TROUGH, Stroke::new(1.0_f32, C_BORDER));
+                    if frac > 0.001 {
+                        let fill_rect = Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height()));
+                        ui.painter().rect_filled(fill_rect, Rounding::same(1.0), C_ACCENT);
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{wv:4.0}")).monospace().size(11.5).color(C_TEXT));
+                    });
+                });
+            }
+        });
+    }
+
+    fn render_control_properties(&mut self, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        egui::Frame::none().inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+            match self.backend_mode {
+                BackendMode::MavlinkSoftPx4 => {
+                    egui::Grid::new("mav_props").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                        ui.label(RichText::new("Endpoint").size(11.5).color(C_MUTED));
+                        ui.label(RichText::new("udp:0.0.0.0:14540").monospace().size(11.5).color(C_TEXT_HI));
+                        ui.end_row();
+                        ui.label(RichText::new(lang.t("状态", "State")).size(11.5).color(C_MUTED));
+                        ui.label(RichText::new(self.mav_server.fsm.as_str()).monospace().size(11.5).color(C_MAV));
+                        ui.end_row();
+                    });
+                }
+                BackendMode::Wsl2Px4Sitl => {
+                    egui::Grid::new("sitl_props").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+                        ui.label(RichText::new("Lockstep").size(11.5).color(C_MUTED));
+                        let (st_txt, st_col) = if self.hil_bridge.connected {
+                            (lang.t("TCP :4560 已连接", "TCP :4560 Linked"), C_OK)
+                        } else {
+                            (lang.t("TCP :4560 等待中", "TCP :4560 Waiting"), C_WARN)
+                        };
+                        ui.label(RichText::new(st_txt).size(11.5).color(st_col));
+                        ui.end_row();
+                    });
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        let w = (ui.available_width() - 82.0).max(90.0);
+                        ui.add_sized([w, 22.0], egui::TextEdit::singleline(&mut self.wsl_path).font(FontId::monospace(11.5)));
+                        if flat_button(ui, lang.t("启动 WSL2", "Launch WSL"), true).clicked() {
+                            match self.hil_bridge.launch_wsl2_px4_sitl(&self.wsl_path) {
+                                Ok(msg) | Err(msg) => self.status_msg = msg,
+                            }
+                        }
+                    });
+                }
+                BackendMode::ManualSoftPx4 => {
+                    let mut cm = self.control_mode;
+                    let cm_name = |c: ControlMode| match c {
+                        ControlMode::Position => "position",
+                        ControlMode::Velocity => "velocity",
+                        ControlMode::Attitude => "attitude",
+                        ControlMode::Ctbr => "ctbr",
+                        _ => "other",
+                    };
+                    let val_w = (ui.available_width() * 0.56).max(115.0);
+                    egui::Grid::new("ctrl_props")
+                        .num_columns(2)
+                        .spacing([8.0, 5.0])
+                        .min_col_width(82.0)
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(lang.t("模式", "Mode")).size(11.5).color(C_MUTED));
+                            egui::ComboBox::from_id_salt("cm_cmb")
+                                .width(val_w)
+                                .selected_text(RichText::new(cm_name(self.control_mode)).monospace().size(11.5))
+                                .show_ui(ui, |ui| {
+                                    for c in [ControlMode::Position, ControlMode::Velocity, ControlMode::Attitude, ControlMode::Ctbr] {
+                                        ui.selectable_value(&mut cm, c, cm_name(c));
+                                    }
+                                });
+                            ui.end_row();
+                            if cm != self.control_mode {
+                                self.reset_setpoints_for_mode(cm);
+                            }
+
+                            let rows: [(&str, &str, f64, f64, f64, usize); 4] = match self.control_mode {
+                                ControlMode::Position => [
+                                    ("X (N)", " m", -20.0, 30.0, 0.05, 2),
+                                    ("Y (E)", " m", -20.0, 20.0, 0.05, 2),
+                                    ("Z (D)", " m", -12.0, -0.15, 0.05, 2),
+                                    ("Yaw", " °", -180.0, 180.0, 1.0, 1),
+                                ],
+                                ControlMode::Velocity => [
+                                    ("Vx", " m/s", -8.0, 8.0, 0.1, 2),
+                                    ("Vy", " m/s", -8.0, 8.0, 0.1, 2),
+                                    ("Vz", " m/s", -3.0, 1.5, 0.1, 2),
+                                    ("Yaw r", " °/s", -120.0, 120.0, 2.0, 1),
+                                ],
+                                ControlMode::Attitude => [
+                                    ("Thrust", "", 0.0, 1.0, 0.01, 2),
+                                    ("Roll", " °", -45.0, 45.0, 0.5, 1),
+                                    ("Pitch", " °", -45.0, 45.0, 0.5, 1),
+                                    ("Yaw", " °", -180.0, 180.0, 1.0, 1),
+                                ],
+                                _ => [
+                                    ("Thrust c", " m/s²", 0.0, self.spec.max_specific_thrust(), 0.1, 2),
+                                    ("ωx", " °/s", -180.0, 180.0, 2.0, 1),
+                                    ("ωy", " °/s", -180.0, 180.0, 2.0, 1),
+                                    ("ωz", " °/s", -120.0, 120.0, 2.0, 1),
+                                ],
+                            };
+
+                            for (i, (lbl, suffix, lo, hi, spd, dec)) in rows.into_iter().enumerate() {
+                                ui.label(RichText::new(lbl).size(11.5).color(C_MUTED));
+                                ui.add_sized(
+                                    [val_w, 20.0],
+                                    egui::DragValue::new(&mut self.sp[i])
+                                        .range(lo..=hi)
+                                        .speed(spd)
+                                        .fixed_decimals(dec)
+                                        .suffix(suffix),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                }
+            }
+        });
+    }
 }
 
 impl eframe::App for HeavenJoApp {
@@ -525,7 +791,7 @@ impl eframe::App for HeavenJoApp {
         self.handle_keyboard_flight(ctx, dt_wall);
         self.step_simulation(dt_wall);
 
-        // Update plot history at 20 Hz (egui_plot renders natively on GPU in <0.1ms!)
+        // Update 20 Hz telemetry ring buffers
         if now.duration_since(self.last_plot_t).as_secs_f64() >= 0.05 {
             self.last_plot_t = now;
             let st = self.quad.state;
@@ -554,8 +820,12 @@ impl eframe::App for HeavenJoApp {
             self.rpy_buf[2].push_back(rpy[2].to_degrees());
         }
 
-        // Update 12 Hz FPV RGB + Metric Depth thumbnails cleanly from MuJoCo WGL context
-        if self.show_right_panel && self.show_vision && now.duration_since(self.last_vision_t).as_secs_f64() >= 0.08 {
+        // Update 12 Hz crisp 256x192 FPV RGB + D435i Depth thumbnails (only when visible)
+        let vision_visible = self.show_inspector
+            && self.inspector_tab == InspectorTab::CtrlVision
+            && self.sec_vision
+            && self.show_vision;
+        if vision_visible && now.duration_since(self.last_vision_t).as_secs_f64() >= 0.08 {
             self.last_vision_t = now;
             if let Ok(mut guard) = self.mj.lock() {
                 if let Some(ref mut sim) = *guard {
@@ -577,592 +847,602 @@ impl eframe::App for HeavenJoApp {
 
         let lang = self.lang;
 
-        // ==================== 1. TOP HEADER BAR ====================
-        egui::TopBottomPanel::top("top_bar").exact_height(42.0).show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.label(RichText::new("HeavenJo").size(16.0).strong().color(Color32::from_rgb(88, 166, 255)));
-                ui.separator();
-
-                let play_lbl = if self.running { lang.t("暂停", "Pause") } else { lang.t("继续", "Play") };
-                if ui.add(egui::Button::new(play_lbl).fill(Color32::from_rgb(31, 111, 235))).clicked() {
-                    self.running = !self.running;
-                }
-                if ui.button(lang.t("重置", "Reset")).clicked() {
-                    self.reload_sim();
-                }
-                if ui
-                    .add(egui::Button::new(lang.t("起飞 1.5m", "Takeoff 1.5m")).fill(Color32::from_rgb(26, 71, 49)))
-                    .clicked()
-                {
-                    self.quick_takeoff();
-                }
-                if ui.button(lang.t("悬停", "Hover")).clicked() {
-                    self.quick_hover();
-                }
-                if ui.button(lang.t("降落", "Land")).clicked() {
-                    self.quick_land();
-                }
-
-                ui.separator();
-                ui.label(lang.t("倍速:", "Speed:"));
-                egui::ComboBox::from_id_salt("speed_cmb")
-                    .width(54.0)
-                    .selected_text(format!("{}×", self.speed_mult))
-                    .show_ui(ui, |ui| {
-                        for m in [1usize, 2, 5, 10] {
-                            ui.selectable_value(&mut self.speed_mult, m, format!("{m}×"));
-                        }
-                    });
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    // Clean 中文 / English selector
-                    egui::ComboBox::from_id_salt("lang_cmb")
-                        .width(74.0)
-                        .selected_text(match self.lang {
-                            Lang::Zh => "中文",
-                            Lang::En => "English",
-                        })
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut self.lang, Lang::Zh, "中文");
-                            ui.selectable_value(&mut self.lang, Lang::En, "English");
-                        });
-
-                    ui.toggle_value(&mut self.show_right_panel, lang.t("遥测面板", "Telemetry"));
-
-                    // Live colored backend status badge
-                    let (pill_text, pill_col) = match self.backend_mode {
-                        BackendMode::ManualSoftPx4 => {
-                            if self.quad.state.crashed {
-                                (lang.t("● 已撞机", "● CRASHED").to_string(), Color32::from_rgb(248, 81, 73))
-                            } else if self.quad.state.armed {
-                                (lang.t("● 内置软 PX4 · 飞行中", "● Soft PX4 · Flying").to_string(), Color32::from_rgb(88, 166, 255))
-                            } else {
-                                (lang.t("● 内置软 PX4 · 地面待命", "● Soft PX4 · Standby").to_string(), Color32::from_rgb(139, 148, 158))
-                            }
-                        }
-                        BackendMode::MavlinkSoftPx4 => (
-                            format!("● MAVLink :14540 [{}]", self.mav_server.fsm.as_str()),
-                            Color32::from_rgb(188, 140, 255),
-                        ),
-                        BackendMode::Wsl2Px4Sitl => {
-                            if self.hil_bridge.connected {
-                                (lang.t("● WSL2 PX4 SITL 已锁步", "● WSL2 SITL Linked").to_string(), Color32::from_rgb(63, 185, 80))
-                            } else {
-                                (lang.t("● WSL2 SITL 等待 :4560", "● SITL Wait :4560").to_string(), Color32::from_rgb(210, 153, 34))
-                            }
-                        }
-                    };
-                    ui.label(RichText::new(pill_text).strong().color(pill_col));
-                });
-            });
-        });
-
-        // ==================== 2. BOTTOM STATUS BAR ====================
-        egui::TopBottomPanel::bottom("status_bar").exact_height(24.0).show(ctx, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.label(RichText::new(&self.status_msg).size(11.0).color(Color32::from_rgb(139, 148, 158)));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(
-                        RichText::new(format!("Rust Native GPU · {:.1} FPS", self.fps_ema))
-                            .size(11.0)
-                            .color(Color32::from_rgb(63, 185, 80)),
-                    );
-                });
-            });
-        });
-
-        // ==================== 3. LEFT CONTROL INSPECTOR ====================
-        egui::SidePanel::left("left_panel")
-            .resizable(true)
-            .default_width(275.0)
-            .min_width(250.0)
-            .max_width(340.0)
+        // ==================== 1. FLAT 34px INDUSTRIAL TOP TOOLBAR ====================
+        let top_frame = egui::Frame::none()
+            .fill(C_BAR_BG)
+            .stroke(Stroke::new(1.0_f32, C_BORDER))
+            .inner_margin(Margin::symmetric(10.0, 0.0));
+        egui::TopBottomPanel::top("top_bar")
+            .exact_height(34.0)
+            .frame(top_frame)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
+                ui.horizontal_centered(|ui| {
+                    // Left: Brand + Airframe + Scene + XML
+                    ui.label(RichText::new("HeavenJo").size(13.0).strong().color(C_TEXT_HI));
                     ui.add_space(4.0);
 
-                    // Card 1: Airframe & Scene
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(RichText::new(lang.t("机型与场景", "Airframe & Scene")).strong().color(Color32::from_rgb(121, 192, 255)));
-                        ui.add_space(4.0);
-                        let mut reload = false;
-                        egui::Grid::new("env_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-                            ui.label(lang.t("机型:", "Airframe:"));
-                            egui::ComboBox::from_id_salt("af_cmb")
-                                .width(155.0)
-                                .selected_text(&self.airframe)
-                                .show_ui(ui, |ui| {
-                                    for af in ["x500", "iris"] {
-                                        if ui.selectable_label(self.airframe == af, af).clicked() {
-                                            self.airframe = af.to_string();
-                                            reload = true;
-                                        }
-                                    }
-                                });
-                            ui.end_row();
-
-                            ui.label(lang.t("场景:", "Scene:"));
-                            let sc_label = std::path::Path::new(&self.scene)
-                                .file_name()
-                                .map(|s| s.to_string_lossy().to_string())
-                                .unwrap_or_else(|| self.scene.clone());
-                            egui::ComboBox::from_id_salt("sc_cmb")
-                                .width(155.0)
-                                .selected_text(sc_label)
-                                .show_ui(ui, |ui| {
-                                    for sc in ["slalom_tilted_gap", "courtyard_pillars"] {
-                                        if ui.selectable_label(self.scene == sc, sc).clicked() {
-                                            self.scene = sc.to_string();
-                                            reload = true;
-                                        }
-                                    }
-                                });
-                            ui.end_row();
+                    let mut reload = false;
+                    egui::ComboBox::from_id_salt("af_cmb")
+                        .width(62.0)
+                        .selected_text(RichText::new(&self.airframe).monospace().size(11.5))
+                        .show_ui(ui, |ui| {
+                            for af in ["x500", "iris"] {
+                                if ui.selectable_label(self.airframe == af, af).clicked() {
+                                    self.airframe = af.to_string();
+                                    reload = true;
+                                }
+                            }
                         });
-                        ui.add_space(4.0);
-                        if ui.add_sized([ui.available_width(), 24.0], egui::Button::new(lang.t("导入自定义 MuJoCo XML...", "Import Custom MuJoCo XML..."))).clicked() {
-                            if let Some(path) = rfd::FileDialog::new().add_filter("MuJoCo XML", &["xml"]).pick_file() {
-                                self.scene = path.to_string_lossy().to_string();
-                                reload = true;
-                            }
-                        }
-                        if reload {
-                            self.reload_sim();
-                        }
-                    });
 
-                    ui.add_space(6.0);
-
-                    // Card 2: Unambiguous 3-Way Flight Control Source
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(RichText::new(lang.t("控制源与飞控模式", "Flight Control Source")).strong().color(Color32::from_rgb(121, 192, 255)));
-                        ui.add_space(4.0);
-                        let mut desired = self.backend_mode;
-                        let mode_lbl = |m: BackendMode| match m {
-                            BackendMode::ManualSoftPx4 => lang.t("① 界面手控（内置软 PX4）", "1. Manual UI (Soft PX4)"),
-                            BackendMode::MavlinkSoftPx4 => lang.t("② 外部脚本（UDP 14540）", "2. Python MAVLink (:14540)"),
-                            BackendMode::Wsl2Px4Sitl => lang.t("③ 真 PX4（WSL2 SITL :4560）", "3. Real PX4 (WSL2 :4560)"),
-                        };
-                        egui::ComboBox::from_id_salt("backend_cmb")
-                            .width(ui.available_width())
-                            .selected_text(mode_lbl(self.backend_mode))
-                            .show_ui(ui, |ui| {
-                                for m in [BackendMode::ManualSoftPx4, BackendMode::MavlinkSoftPx4, BackendMode::Wsl2Px4Sitl] {
-                                    ui.selectable_value(&mut desired, m, mode_lbl(m));
-                                }
-                            });
-                        if desired != self.backend_mode {
-                            self.switch_backend(desired);
-                        }
-
-                        ui.add_space(4.0);
-                        let desc = match self.backend_mode {
-                            BackendMode::ManualSoftPx4 => lang.t(
-                                "由下方「手动控制」和键盘 WASD/RF/QE 直接控制内置软 PX4；点顶部「起飞 1.5m」从地面起飞。",
-                                "Controlled by Manual panel & WASD/RF/QE via built-in Soft PX4. Click Takeoff to lift off.",
-                            ),
-                            BackendMode::MavlinkSoftPx4 => lang.t(
-                                "内置软 PX4 已开放 UDP 14540，等待外部 pymavlink 脚本接入（下方手动面板已锁定）。",
-                                "Built-in Soft PX4 listening on UDP 14540 for pymavlink scripts (manual panel locked).",
-                            ),
-                            BackendMode::Wsl2Px4Sitl => lang.t(
-                                "内置软飞控已旁路，由 WSL2 真实 PX4 固件通过 TCP 4560 锁步驱动电机。",
-                                "Soft PX4 bypassed. Real PX4 in WSL2 drives motors via TCP 4560 lockstep.",
-                            ),
-                        };
-                        ui.label(RichText::new(desc).size(11.0).color(Color32::from_rgb(156, 163, 175)));
-
-                        if self.backend_mode == BackendMode::Wsl2Px4Sitl {
-                            ui.add_space(4.0);
-                            ui.text_edit_singleline(&mut self.wsl_path);
-                            if ui.button(lang.t("一键启动 WSL2 PX4", "Launch WSL2 PX4")).clicked() {
-                                match self.hil_bridge.launch_wsl2_px4_sitl(&self.wsl_path) {
-                                    Ok(msg) | Err(msg) => self.status_msg = msg,
+                    let sc_label = std::path::Path::new(&self.scene)
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| self.scene.clone());
+                    egui::ComboBox::from_id_salt("sc_cmb")
+                        .width(134.0)
+                        .selected_text(RichText::new(sc_label).monospace().size(11.5))
+                        .show_ui(ui, |ui| {
+                            for sc in ["slalom_tilted_gap", "courtyard_pillars"] {
+                                if ui.selectable_label(self.scene == sc, sc).clicked() {
+                                    self.scene = sc.to_string();
+                                    reload = true;
                                 }
                             }
+                        });
+
+                    if flat_button(ui, "XML", false)
+                        .on_hover_text(lang.t("导入自定义 MuJoCo XML", "Import Custom MuJoCo XML"))
+                        .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new().add_filter("MuJoCo XML", &["xml"]).pick_file() {
+                            self.scene = path.to_string_lossy().to_string();
+                            reload = true;
                         }
-                    });
+                    }
+                    if reload {
+                        self.reload_sim();
+                    }
 
-                    ui.add_space(6.0);
+                    ui.separator();
 
-                    // Card 3: Manual Control & Setpoints (auto-disabled when external MAVLink/SITL active)
-                    let manual_enabled = self.backend_mode == BackendMode::ManualSoftPx4;
-                    ui.add_enabled_ui(manual_enabled, |ui| {
-                        egui::Frame::group(ui.style()).show(ui, |ui| {
-                            ui.set_min_width(ui.available_width());
-                            ui.label(RichText::new(lang.t("手动控制与期望值", "Manual Control & Setpoints")).strong().color(Color32::from_rgb(121, 192, 255)));
-                            ui.add_space(4.0);
-                            let mut cm = self.control_mode;
-                            let cm_name = |c: ControlMode| match c {
-                                ControlMode::Position => "position",
-                                ControlMode::Velocity => "velocity",
-                                ControlMode::Attitude => "attitude",
-                                ControlMode::Ctbr => "ctbr",
-                                _ => "other",
+                    // Center: Disciplined Transport & Flight Actions
+                    let play_lbl = if self.running {
+                        lang.t("⏸ 暂停", "⏸ Pause")
+                    } else {
+                        lang.t("▶ 运行", "▶ Play")
+                    };
+                    if flat_button(ui, play_lbl, self.running).clicked() {
+                        self.running = !self.running;
+                    }
+                    if flat_button(ui, lang.t("重置", "Reset"), false).clicked() {
+                        self.reload_sim();
+                    }
+                    if flat_button(ui, lang.t("起飞", "Takeoff"), false).clicked() {
+                        self.quick_takeoff();
+                    }
+                    if flat_button(ui, lang.t("悬停", "Hover"), false).clicked() {
+                        self.quick_hover();
+                    }
+                    if flat_button(ui, lang.t("降落", "Land"), false).clicked() {
+                        self.quick_land();
+                    }
+
+                    egui::ComboBox::from_id_salt("spd_cmb")
+                        .width(46.0)
+                        .selected_text(RichText::new(format!("{}×", self.speed_mult)).monospace().size(11.5))
+                        .show_ui(ui, |ui| {
+                            for m in [1usize, 2, 5, 10] {
+                                ui.selectable_value(&mut self.speed_mult, m, format!("{m}×"));
+                            }
+                        });
+
+                    // Right: Language + Inspector Toggle + Compact Status Indicator
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let lang_lbl = match self.lang {
+                            Lang::Zh => "中文",
+                            Lang::En => "EN",
+                        };
+                        if flat_button(ui, lang_lbl, false).clicked() {
+                            self.lang = match self.lang {
+                                Lang::Zh => Lang::En,
+                                Lang::En => Lang::Zh,
                             };
-                            egui::Grid::new("ctrl_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-                                ui.label(lang.t("控制模式:", "Mode:"));
-                                egui::ComboBox::from_id_salt("cm_cmb")
-                                    .width(135.0)
-                                    .selected_text(cm_name(self.control_mode))
-                                    .show_ui(ui, |ui| {
-                                        for c in [ControlMode::Position, ControlMode::Velocity, ControlMode::Attitude, ControlMode::Ctbr] {
-                                            ui.selectable_value(&mut cm, c, cm_name(c));
-                                        }
-                                    });
-                                ui.end_row();
-                                if cm != self.control_mode {
-                                    self.reset_setpoints_for_mode(cm);
-                                }
+                        }
 
-                                let rows: [(&str, f64, f64, f64); 4] = match self.control_mode {
-                                    ControlMode::Position => [
-                                        (lang.t("北向 X (m):", "North X (m):"), -20.0, 30.0, 0.05),
-                                        (lang.t("东向 Y (m):", "East Y (m):"), -20.0, 20.0, 0.05),
-                                        (lang.t("地向 Z (m):", "Down Z (m):"), -12.0, -0.15, 0.05),
-                                        (lang.t("偏航角 (°):", "Yaw (deg):"), -180.0, 180.0, 1.0),
-                                    ],
-                                    ControlMode::Velocity => [
-                                        (lang.t("北向速度 (m/s):", "Vx North:"), -8.0, 8.0, 0.1),
-                                        (lang.t("东向速度 (m/s):", "Vy East:"), -8.0, 8.0, 0.1),
-                                        (lang.t("垂向速度 (m/s):", "Vz Down:"), -3.0, 1.5, 0.1),
-                                        (lang.t("偏航速率 (°/s):", "Yaw Rate:"), -120.0, 120.0, 2.0),
-                                    ],
-                                    ControlMode::Attitude => [
-                                        (lang.t("油门 [0-1]:", "Thrust:"), 0.0, 1.0, 0.01),
-                                        (lang.t("滚转角 (°):", "Roll (deg):"), -45.0, 45.0, 0.5),
-                                        (lang.t("俯仰角 (°):", "Pitch (deg):"), -45.0, 45.0, 0.5),
-                                        (lang.t("偏航角 (°):", "Yaw (deg):"), -180.0, 180.0, 1.0),
-                                    ],
-                                    _ => [
-                                        (lang.t("比推力 (m/s²):", "Thrust c:"), 0.0, self.spec.max_specific_thrust(), 0.1),
-                                        (lang.t("滚转速率 (°/s):", "Roll Rate:"), -180.0, 180.0, 2.0),
-                                        (lang.t("俯仰速率 (°/s):", "Pitch Rate:"), -180.0, 180.0, 2.0),
-                                        (lang.t("偏航速率 (°/s):", "Yaw Rate:"), -120.0, 120.0, 2.0),
-                                    ],
-                                };
-                                for (i, (lbl, lo, hi, spd)) in rows.into_iter().enumerate() {
-                                    ui.label(lbl);
-                                    ui.add(egui::DragValue::new(&mut self.sp[i]).range(lo..=hi).speed(spd).fixed_decimals(2));
-                                    ui.end_row();
+                        if flat_button(ui, lang.t("检查器", "Inspector"), self.show_inspector).clicked() {
+                            self.show_inspector = !self.show_inspector;
+                        }
+
+                        // Compact flat status badge
+                        let (dot_col, st_txt) = match self.backend_mode {
+                            BackendMode::ManualSoftPx4 => {
+                                if self.quad.state.crashed {
+                                    (C_ERR, lang.t("撞机", "CRASH").to_string())
+                                } else if self.quad.state.armed {
+                                    (C_OK, lang.t("飞行中", "AIR").to_string())
+                                } else {
+                                    (C_MUTED, lang.t("待命", "IDLE").to_string())
                                 }
+                            }
+                            BackendMode::MavlinkSoftPx4 => (C_MAV, format!(":14540 {}", self.mav_server.fsm.as_str())),
+                            BackendMode::Wsl2Px4Sitl => {
+                                if self.hil_bridge.connected {
+                                    (C_OK, "SITL :4560".to_string())
+                                } else {
+                                    (C_WARN, "WAIT :4560".to_string())
+                                }
+                            }
+                        };
+                        egui::Frame::none()
+                            .fill(C_INPUT_BG)
+                            .stroke(Stroke::new(1.0_f32, C_BORDER))
+                            .rounding(Rounding::same(2.0))
+                            .inner_margin(Margin::symmetric(7.0, 2.5))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 5.0;
+                                    let (r, _) = ui.allocate_exact_size(Vec2::splat(6.0), Sense::hover());
+                                    ui.painter().circle_filled(r.center(), 3.0, dot_col);
+                                    ui.label(RichText::new(st_txt).size(11.5).color(C_TEXT));
+                                });
                             });
-                        });
                     });
+                });
+            });
 
-                    ui.add_space(6.0);
-
-                    // Card 4: Shortcuts
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(RichText::new(lang.t("键鼠快捷操作", "Shortcuts")).strong().color(Color32::from_rgb(121, 192, 255)));
-                        ui.label(
-                            RichText::new(lang.t(
-                                "左键拖动: 旋转 | 右键拖动: 平移 | 滚轮: 缩放\n双击画面: 聚焦 | WASD: 水平 | R/F: 升降 | Q/E: 偏航",
-                                "L-Drag: Orbit | R-Drag: Pan | Scroll: Zoom\nDbl-Click: Focus | WASD: Move | R/F: Alt | Q/E: Yaw",
-                            ))
+        // ==================== 2. FLAT 24px STATUS BAR ====================
+        let bot_frame = egui::Frame::none()
+            .fill(C_BAR_BG)
+            .stroke(Stroke::new(1.0_f32, C_BORDER))
+            .inner_margin(Margin::symmetric(10.0, 0.0));
+        egui::TopBottomPanel::bottom("status_bar")
+            .exact_height(24.0)
+            .frame(bot_frame)
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    let hint = lang.t(
+                        "WASD/RF/QE 试飞 · 左键旋转 · 右键平移 · 滚轮缩放 · 双击聚焦",
+                        "WASD/RF/QE Fly · L-Drag Orbit · R-Drag Pan · Scroll Zoom · Dbl-Click Focus",
+                    );
+                    ui.label(
+                        RichText::new(format!("{}   |   {}", self.status_msg, hint))
                             .size(11.0)
-                            .color(Color32::from_rgb(139, 148, 158)),
+                            .color(C_MUTED),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "250 Hz RK4  |  {}×{} 4×MSAA  |  {:.0} FPS",
+                                self.last_vp_res.0, self.last_vp_res.1, self.fps_ema
+                            ))
+                            .monospace()
+                            .size(11.0)
+                            .color(C_MUTED),
                         );
                     });
                 });
             });
 
-        // ==================== 4. RIGHT TELEMETRY & VISION PANEL ====================
-        if self.show_right_panel {
-            egui::SidePanel::right("right_panel")
+        // ==================== 3. SINGLE RIGHT DOCKED DETAILS INSPECTOR (UE5 / ISAAC SIM) ====================
+        if self.show_inspector {
+            let insp_frame = egui::Frame::none()
+                .fill(C_PANEL_BG)
+                .stroke(Stroke::new(1.0_f32, C_BORDER))
+                .inner_margin(Margin::ZERO);
+            egui::SidePanel::right("inspector_panel")
                 .resizable(true)
-                .default_width(370.0)
-                .min_width(310.0)
-                .max_width(520.0)
+                .default_width(298.0)
+                .min_width(264.0)
+                .max_width(420.0)
+                .frame(insp_frame)
                 .show(ctx, |ui| {
-                    ui.add_space(4.0);
+                    ui.spacing_mut().item_spacing.y = 0.0;
 
-                    // Vision Preview Card (FPV RGB + D435i Depth 50/50)
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(lang.t("机载视觉（RGB + D435i 深度）", "Onboard Vision (RGB + Depth)")).strong().color(Color32::from_rgb(121, 192, 255)));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.checkbox(&mut self.show_vision, lang.t("开启预览", "Live"));
-                            });
-                        });
-                        if self.show_vision {
-                            let avail = ui.available_width();
-                            let w_img = ((avail - 10.0) * 0.5).max(100.0);
-                            let h_img = (w_img * 0.72).min(125.0);
-                            ui.horizontal(|ui| {
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(lang.t("机载 RGB", "FPV RGB")).size(11.0).color(Color32::GRAY));
-                                    if let Some(ref tex) = self.fpv_tex {
-                                        ui.image((tex.id(), Vec2::new(w_img, h_img)));
-                                    } else {
-                                        ui.allocate_space(Vec2::new(w_img, h_img));
-                                    }
-                                });
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new(lang.t("米制深度 (0.5–10m)", "Metric Depth")).size(11.0).color(Color32::GRAY));
-                                    if let Some(ref tex) = self.depth_tex {
-                                        ui.image((tex.id(), Vec2::new(w_img, h_img)));
-                                    } else {
-                                        ui.allocate_space(Vec2::new(w_img, h_img));
-                                    }
-                                });
-                            });
+                    // Flat 2-Tab Bar with 2px bottom accent underline
+                    let tab_w = ui.available_width() * 0.5;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        for (tab, zh, en) in [
+                            (InspectorTab::CtrlVision, "控制与视觉", "Control & Vision"),
+                            (InspectorTab::PlotsRotors, "遥测与电机", "Plots & Rotors"),
+                        ] {
+                            let active = self.inspector_tab == tab;
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab_w, 28.0), Sense::click());
+                            if resp.clicked() {
+                                self.inspector_tab = tab;
+                            }
+                            let bg = if active { C_PANEL_BG } else { C_TAB_OFF };
+                            ui.painter().rect_filled(rect, Rounding::ZERO, bg);
+                            ui.painter().line_segment(
+                                [rect.left_bottom(), rect.right_bottom()],
+                                Stroke::new(if active { 2.0_f32 } else { 1.0_f32 }, if active { C_ACCENT } else { C_BORDER }),
+                            );
+                            ui.painter().text(
+                                rect.center(),
+                                Align2::CENTER_CENTER,
+                                lang.t(zh, en),
+                                FontId::proportional(12.0),
+                                if active { C_TEXT_HI } else { C_MUTED },
+                            );
                         }
                     });
 
-                    ui.add_space(5.0);
+                    egui::ScrollArea::vertical().show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
 
-                    // 2x2 Rotor Gauges
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(RichText::new(lang.t("四旋翼实时转速 (rad/s)", "Rotor Speeds (rad/s)")).strong().color(Color32::from_rgb(121, 192, 255)));
-                        let max_w = self.spec.max_rot_velocity as f32;
-                        let labels = ["M0 FR", "M1 RL", "M2 FL", "M3 RR"];
-                        let cols = [
-                            Color32::from_rgb(88, 166, 255),
-                            Color32::from_rgb(63, 185, 80),
-                            Color32::from_rgb(240, 136, 62),
-                            Color32::from_rgb(247, 120, 186),
-                        ];
-                        egui::Grid::new("mot_grid").num_columns(4).spacing([6.0, 4.0]).show(ui, |ui| {
-                            for row in 0..2 {
-                                for c in 0..2 {
-                                    let idx = row * 2 + c;
-                                    let wv = self.quad.state.motor_omega[idx] as f32;
-                                    ui.label(RichText::new(labels[idx]).size(10.5).color(Color32::GRAY));
-                                    ui.add(
-                                        egui::ProgressBar::new((wv / max_w).clamp(0.0, 1.0))
-                                            .desired_width(105.0)
-                                            .desired_height(15.0)
-                                            .fill(cols[idx])
-                                            .text(format!("{:.0}", wv)),
-                                    );
+                        match self.inspector_tab {
+                            InspectorTab::CtrlVision => {
+                                // Section 1: Control + Segmented Backend Switcher
+                                let mut desired_backend = self.backend_mode;
+                                section_header(ui, &mut self.sec_ctrl, lang.t("控制", "Control"), |ui| {
+                                    egui::Frame::none()
+                                        .fill(C_BG_DEEP)
+                                        .stroke(Stroke::new(1.0_f32, C_BORDER_HI))
+                                        .rounding(Rounding::same(2.0))
+                                        .inner_margin(Margin::same(1.5))
+                                        .show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                ui.spacing_mut().item_spacing.x = 2.0;
+                                                for (m, lbl) in [
+                                                    (BackendMode::Wsl2Px4Sitl, "SITL"),
+                                                    (BackendMode::MavlinkSoftPx4, "MAV"),
+                                                    (BackendMode::ManualSoftPx4, lang.t("手控", "UI")),
+                                                ] {
+                                                    let on = self.backend_mode == m;
+                                                    let btn = egui::Button::new(
+                                                        RichText::new(lbl)
+                                                            .size(11.0)
+                                                            .color(if on { Color32::WHITE } else { C_MUTED }),
+                                                    )
+                                                    .fill(if on { C_ACCENT } else { Color32::TRANSPARENT })
+                                                    .stroke(Stroke::NONE)
+                                                    .rounding(Rounding::same(1.5))
+                                                    .min_size(Vec2::new(0.0, 17.0));
+                                                    if ui.add(btn).clicked() {
+                                                        desired_backend = m;
+                                                    }
+                                                }
+                                            });
+                                        });
+                                });
+                                if desired_backend != self.backend_mode {
+                                    self.switch_backend(desired_backend);
                                 }
-                                ui.end_row();
+                                if self.sec_ctrl {
+                                    self.render_control_properties(ui);
+                                }
+
+                                // Section 2: Onboard Vision (FPV RGB + D435i Depth)
+                                section_header(ui, &mut self.sec_vision, lang.t("机载视觉", "Onboard Vision"), |ui| {
+                                    ui.checkbox(&mut self.show_vision, RichText::new(lang.t("预览", "Live")).size(11.0).color(C_MUTED));
+                                });
+                                if self.sec_vision && self.show_vision {
+                                    egui::Frame::none().inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+                                        let avail = ui.available_width();
+                                        let w_img = ((avail - 8.0) * 0.5).max(96.0);
+                                        let h_img = (w_img * 0.75).min(110.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 8.0;
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 3.0;
+                                                ui.label(RichText::new("FPV RGB").size(11.0).color(C_MUTED));
+                                                let (rect, _) = ui.allocate_exact_size(Vec2::new(w_img, h_img), Sense::hover());
+                                                ui.painter().rect_filled(rect, Rounding::same(2.0), C_TROUGH);
+                                                if let Some(ref tex) = self.fpv_tex {
+                                                    ui.painter().image(
+                                                        tex.id(),
+                                                        rect,
+                                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                                        Color32::WHITE,
+                                                    );
+                                                }
+                                                ui.painter().rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, C_BORDER_HI));
+                                            });
+                                            ui.vertical(|ui| {
+                                                ui.spacing_mut().item_spacing.y = 3.0;
+                                                ui.label(RichText::new("D435i (0.5–10m)").size(11.0).color(C_MUTED));
+                                                let (rect, _) = ui.allocate_exact_size(Vec2::new(w_img, h_img), Sense::hover());
+                                                ui.painter().rect_filled(rect, Rounding::same(2.0), C_TROUGH);
+                                                if let Some(ref tex) = self.depth_tex {
+                                                    ui.painter().image(
+                                                        tex.id(),
+                                                        rect,
+                                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                                        Color32::WHITE,
+                                                    );
+                                                }
+                                                ui.painter().rect_stroke(rect, Rounding::same(2.0), Stroke::new(1.0_f32, C_BORDER_HI));
+                                            });
+                                        });
+                                    });
+                                }
+
+                                // Section 3: Compact Engineering Rotors
+                                section_header(ui, &mut self.sec_motors, lang.t("电机转速", "Rotors"), |ui| {
+                                    ui.label(RichText::new("rad/s").monospace().size(11.0).color(C_MUTED));
+                                });
+                                if self.sec_motors {
+                                    self.render_rotors_table(ui);
+                                }
                             }
-                        });
+
+                            InspectorTab::PlotsRotors => {
+                                let mut open_plots = true;
+                                section_header(ui, &mut open_plots, lang.t("遥测曲线", "Telemetry"), |_| {});
+                                egui::Frame::none().inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 6.0;
+                                    ui.label(RichText::new(lang.t("位置 NED & 净高 AGL (m)", "Position NED & AGL (m)")).size(11.0).color(C_MUTED));
+                                    Plot::new("plot_pos")
+                                        .height(155.0)
+                                        .legend(Legend::default())
+                                        .show(ui, |pui| {
+                                            let pn: PlotPoints = self.t_buf.iter().zip(self.pos_buf[0].iter()).map(|(&t, &v)| [t, v]).collect();
+                                            let pe: PlotPoints = self.t_buf.iter().zip(self.pos_buf[1].iter()).map(|(&t, &v)| [t, v]).collect();
+                                            let alt: PlotPoints = self.t_buf.iter().zip(self.pos_buf[2].iter()).map(|(&t, &v)| [t, v]).collect();
+                                            pui.line(Line::new(pn).name("N").color(Color32::from_rgb(224, 108, 117)));
+                                            pui.line(Line::new(pe).name("E").color(Color32::from_rgb(152, 195, 121)));
+                                            pui.line(Line::new(alt).name("AGL").color(Color32::from_rgb(97, 175, 239)));
+                                        });
+
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new(lang.t("姿态 RPY (°)", "Attitude RPY (deg)")).size(11.0).color(C_MUTED));
+                                    Plot::new("plot_att")
+                                        .height(155.0)
+                                        .legend(Legend::default())
+                                        .show(ui, |pui| {
+                                            let rl: PlotPoints = self.t_buf.iter().zip(self.rpy_buf[0].iter()).map(|(&t, &v)| [t, v]).collect();
+                                            let pt: PlotPoints = self.t_buf.iter().zip(self.rpy_buf[1].iter()).map(|(&t, &v)| [t, v]).collect();
+                                            let yw: PlotPoints = self.t_buf.iter().zip(self.rpy_buf[2].iter()).map(|(&t, &v)| [t, v]).collect();
+                                            pui.line(Line::new(rl).name("Roll").color(Color32::from_rgb(224, 108, 117)));
+                                            pui.line(Line::new(pt).name("Pitch").color(Color32::from_rgb(229, 192, 123)));
+                                            pui.line(Line::new(yw).name("Yaw").color(Color32::from_rgb(198, 120, 221)));
+                                        });
+                                });
+
+                                section_header(ui, &mut self.sec_motors, lang.t("电机转速", "Rotors"), |ui| {
+                                    ui.label(RichText::new("rad/s").monospace().size(11.0).color(C_MUTED));
+                                });
+                                if self.sec_motors {
+                                    self.render_rotors_table(ui);
+                                }
+                            }
+                        }
                     });
+                });
+        }
 
-                    ui.add_space(5.0);
+        // ==================== 4. MAXIMUM-WIDTH UNOBSTRUCTED 3D VIEWPORT ====================
+        let mut vp_rect_out = Rect::NOTHING;
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none().fill(C_BG_DEEP))
+            .show(ctx, |ui| {
+                let vp_rect = ui.max_rect();
+                vp_rect_out = vp_rect;
 
-                    // Live GPU-rendered egui_plot charts (zero CPU stutter!)
-                    let plot_h = ((ui.available_height() - 48.0) * 0.5).max(110.0);
-                    ui.label(RichText::new(lang.t("位置与净高 NED (m)", "Position & AGL (m)")).size(11.5).strong().color(Color32::from_rgb(121, 192, 255)));
-                    Plot::new("plot_pos")
-                        .height(plot_h)
-                        .legend(Legend::default())
-                        .show(ui, |pui| {
-                            let pn: PlotPoints = self.t_buf.iter().zip(self.pos_buf[0].iter()).map(|(&t, &v)| [t, v]).collect();
-                            let pe: PlotPoints = self.t_buf.iter().zip(self.pos_buf[1].iter()).map(|(&t, &v)| [t, v]).collect();
-                            let alt: PlotPoints = self.t_buf.iter().zip(self.pos_buf[2].iter()).map(|(&t, &v)| [t, v]).collect();
-                            pui.line(Line::new(pn).name("N").color(Color32::from_rgb(255, 123, 114)));
-                            pui.line(Line::new(pe).name("E").color(Color32::from_rgb(63, 185, 80)));
-                            pui.line(Line::new(alt).name("AGL").color(Color32::from_rgb(88, 166, 255)));
-                        });
+                // Interactive mouse controls (120+ FPS native Orbit / Pan / Zoom)
+                let resp = ui.allocate_rect(vp_rect, Sense::click_and_drag());
+                if resp.double_clicked() {
+                    let pmj = ned_to_mujoco_pos(self.quad.state.pos_ned);
+                    self.lookat = [pmj[0], pmj[1], pmj[2] + 0.2];
+                    self.cam_dist = self.cam_dist.clamp(3.0, 7.5);
+                }
+                let drag = resp.drag_delta();
+                if drag.length_sq() > 0.0 {
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    if resp.dragged_by(egui::PointerButton::Primary) && !shift {
+                        if !matches!(self.cam_mode, CameraMode::Follow | CameraMode::Orbit) {
+                            self.cam_mode = CameraMode::Orbit;
+                        }
+                        self.cam_az = (self.cam_az - drag.x as f64 * 0.35).rem_euclid(360.0);
+                        self.cam_el = (self.cam_el - drag.y as f64 * 0.30).clamp(-89.0, 89.0);
+                    } else if resp.dragged_by(egui::PointerButton::Secondary)
+                        || resp.dragged_by(egui::PointerButton::Middle)
+                        || (resp.dragged_by(egui::PointerButton::Primary) && shift)
+                    {
+                        self.cam_mode = CameraMode::Orbit;
+                        let az = self.cam_az.to_radians();
+                        let el = self.cam_el.to_radians();
+                        let fwd = [el.cos() * az.cos(), el.cos() * az.sin(), el.sin()];
+                        let right_raw = [fwd[1], -fwd[0], 0.0];
+                        let rn = (right_raw[0] * right_raw[0] + right_raw[1] * right_raw[1]).sqrt();
+                        let right = if rn > 1e-6 {
+                            [right_raw[0] / rn, right_raw[1] / rn, 0.0]
+                        } else {
+                            [0.0, 1.0, 0.0]
+                        };
+                        let up = [
+                            right[1] * fwd[2] - right[2] * fwd[1],
+                            right[2] * fwd[0] - right[0] * fwd[2],
+                            right[0] * fwd[1] - right[1] * fwd[0],
+                        ];
+                        let ps = self.cam_dist * 0.0020;
+                        for k in 0..3 {
+                            self.lookat[k] += (-drag.x as f64 * ps) * right[k] + (drag.y as f64 * ps) * up[k];
+                        }
+                    }
+                }
+                if resp.hovered() {
+                    let scroll_y = ui.input(|i| i.raw_scroll_delta.y);
+                    if scroll_y.abs() > 0.0 {
+                        if !matches!(self.cam_mode, CameraMode::Follow | CameraMode::Orbit) {
+                            self.cam_mode = CameraMode::Orbit;
+                        }
+                        self.cam_dist = (self.cam_dist * 0.88_f64.powf(scroll_y as f64 / 40.0)).clamp(1.0, 45.0);
+                    }
+                }
 
-                    ui.add_space(4.0);
-                    ui.label(RichText::new(lang.t("姿态角 RPY (°)", "Attitude RPY (deg)")).size(11.5).strong().color(Color32::from_rgb(121, 192, 255)));
-                    Plot::new("plot_att")
-                        .height(plot_h)
-                        .legend(Legend::default())
-                        .show(ui, |pui| {
-                            let rl: PlotPoints = self.t_buf.iter().zip(self.rpy_buf[0].iter()).map(|(&t, &v)| [t, v]).collect();
-                            let pt: PlotPoints = self.t_buf.iter().zip(self.rpy_buf[1].iter()).map(|(&t, &v)| [t, v]).collect();
-                            let yw: PlotPoints = self.t_buf.iter().zip(self.rpy_buf[2].iter()).map(|(&t, &v)| [t, v]).collect();
-                            pui.line(Line::new(rl).name("Roll").color(Color32::from_rgb(255, 123, 114)));
-                            pui.line(Line::new(pt).name("Pitch").color(Color32::from_rgb(210, 153, 34)));
-                            pui.line(Line::new(yw).name("Yaw").color(Color32::from_rgb(163, 113, 247)));
+                // Render native 1:1 HiDPI physical-pixel 3D viewport (4x MSAA)
+                let (cam_int, lookat, dist, az, el) = match self.cam_mode {
+                    CameraMode::Overview => (1, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
+                    CameraMode::Fpv => (2, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
+                    CameraMode::Chase => (0, self.chase_lookat, 2.6, self.chase_yaw, -18.0),
+                    CameraMode::Follow | CameraMode::Orbit => (0, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
+                };
+                let ppp = ctx.pixels_per_point() as f64;
+                let phys_w = (vp_rect.width().max(240.0) as f64 * ppp).round();
+                let phys_h = (vp_rect.height().max(180.0) as f64 * ppp).round();
+
+                if let Ok(mut guard) = self.mj.lock() {
+                    if let Some(ref mut sim) = *guard {
+                        let (max_w, max_h) = sim.offscreen_max();
+                        let scale = (max_w as f64 / phys_w).min(max_h as f64 / phys_h).min(1.0);
+                        let rw = ((phys_w * scale).round() as usize).clamp(256, max_w);
+                        let rh = ((phys_h * scale).round() as usize).clamp(192, max_h);
+                        self.last_vp_res = (rw, rh);
+                        let tex_opt = if scale >= 0.999 {
+                            TextureOptions::NEAREST
+                        } else {
+                            TextureOptions::LINEAR
+                        };
+                        if let Some(rgb) = sim.render_viewport_rgb(rw, rh, cam_int, lookat, dist, az, el, self.show_collision) {
+                            let cimg = rgb_to_color_image(&rgb, rw, rh);
+                            match &mut self.vp_tex {
+                                Some(tex) => tex.set(cimg, tex_opt),
+                                None => self.vp_tex = Some(ctx.load_texture("vp_main", cimg, tex_opt)),
+                            }
+                        }
+                    }
+                }
+                if let Some(ref tex) = self.vp_tex {
+                    ui.painter().image(
+                        tex.id(),
+                        vp_rect,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+
+                // Top-Left Minimal 2-Line UE5 Viewport Stats (no heavy card!)
+                let st = self.quad.state;
+                let rpy = st.euler_rpy();
+                let agl = (-st.pos_ned[2] - self.spec.landing_gear_height).max(0.0);
+                let alert = if st.crashed {
+                    format!("  |  {} [{}]", lang.t("撞机(请重置)", "CRASHED"), self.last_hit_name)
+                } else if !self.last_hit_name.is_empty() {
+                    format!("  |  HIT [{}]", self.last_hit_name)
+                } else {
+                    String::new()
+                };
+                let line1 = format!(
+                    "{}  |  {:.0} FPS  |  AGL {:.2} m  |  {:.1} V{}",
+                    self.spec.name.to_uppercase(),
+                    self.fps_ema,
+                    agl,
+                    st.battery_voltage,
+                    alert
+                );
+                let line2 = format!(
+                    "NED [{:+6.2}, {:+6.2}, {:+6.2}]   RPY [{:+5.1}, {:+5.1}, {:+5.1}]°",
+                    st.pos_ned[0],
+                    st.pos_ned[1],
+                    st.pos_ned[2],
+                    rpy[0].to_degrees(),
+                    rpy[1].to_degrees(),
+                    rpy[2].to_degrees()
+                );
+                let font_m = FontId::monospace(11.5);
+                let g1 = ui.painter().layout_no_wrap(line1, font_m.clone(), if alert.is_empty() { C_TEXT_HI } else { C_ERR });
+                let g2 = ui.painter().layout_no_wrap(line2, font_m, Color32::from_rgb(205, 205, 205));
+                let box_w = g1.size().x.max(g2.size().x) + 16.0;
+                let box_h = g1.size().y + g2.size().y + 12.0;
+                let stat_rect = Rect::from_min_size(vp_rect.min + Vec2::new(10.0, 8.0), Vec2::new(box_w, box_h));
+                ui.painter().rect_filled(
+                    stat_rect,
+                    Rounding::same(2.0),
+                    Color32::from_rgba_unmultiplied(18, 18, 18, 190),
+                );
+                ui.painter().galley(stat_rect.min + Vec2::new(8.0, 5.0), g1, C_TEXT_HI);
+                ui.painter().galley(stat_rect.min + Vec2::new(8.0, 21.0), g2, C_TEXT);
+            });
+
+        // Top-Right Slim Flat UE5 Viewport Camera Toolbar (Foreground Area over Viewport!)
+        if vp_rect_out.width() > 100.0 {
+            egui::Area::new(Id::new("vp_cam_toolbar"))
+                .order(Order::Foreground)
+                .fixed_pos(Pos2::new(vp_rect_out.max.x - 10.0, vp_rect_out.min.y + 8.0))
+                .pivot(Align2::RIGHT_TOP)
+                .show(ctx, |ui| {
+                    egui::Frame::none()
+                        .fill(Color32::from_rgba_unmultiplied(27, 27, 27, 232))
+                        .stroke(Stroke::new(1.0_f32, C_BORDER_HI))
+                        .rounding(Rounding::same(2.0))
+                        .inner_margin(Margin::symmetric(5.0, 3.0))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                for (m, zh, en) in [
+                                    (CameraMode::Follow, "跟随", "Follow"),
+                                    (CameraMode::Orbit, "自由", "Orbit"),
+                                    (CameraMode::Overview, "俯瞰", "Top"),
+                                    (CameraMode::Chase, "尾随", "Chase"),
+                                    (CameraMode::Fpv, "机载", "FPV"),
+                                ] {
+                                    let on = self.cam_mode == m;
+                                    let btn = egui::Button::new(
+                                        RichText::new(lang.t(zh, en))
+                                            .size(11.5)
+                                            .color(if on { Color32::WHITE } else { C_TEXT }),
+                                    )
+                                    .fill(if on { C_ACCENT } else { Color32::TRANSPARENT })
+                                    .stroke(Stroke::NONE)
+                                    .rounding(Rounding::same(2.0))
+                                    .min_size(Vec2::new(0.0, 20.0));
+                                    if ui.add(btn).clicked() {
+                                        self.cam_mode = m;
+                                        if m == CameraMode::Chase {
+                                            self.chase_yaw = -self.quad.state.euler_rpy()[2].to_degrees();
+                                        }
+                                    }
+                                }
+                                ui.separator();
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new(lang.t("聚焦", "Focus")).size(11.5).color(C_MUTED))
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::NONE)
+                                            .min_size(Vec2::new(0.0, 20.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    let pmj = ned_to_mujoco_pos(self.quad.state.pos_ned);
+                                    self.lookat = [pmj[0], pmj[1], pmj[2] + 0.2];
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(lang.t("碰撞体", "Col"))
+                                                .size(11.5)
+                                                .color(if self.show_collision { Color32::WHITE } else { C_MUTED }),
+                                        )
+                                        .fill(if self.show_collision { C_BTN_HOV } else { Color32::TRANSPARENT })
+                                        .stroke(Stroke::NONE)
+                                        .rounding(Rounding::same(2.0))
+                                        .min_size(Vec2::new(0.0, 20.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.show_collision = !self.show_collision;
+                                }
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new(lang.t("撞机", "Crash"))
+                                                .size(11.5)
+                                                .color(if self.crash_physics { C_OK } else { C_MUTED }),
+                                        )
+                                        .fill(Color32::TRANSPARENT)
+                                        .stroke(Stroke::NONE)
+                                        .min_size(Vec2::new(0.0, 20.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    self.crash_physics = !self.crash_physics;
+                                }
+                            });
                         });
                 });
         }
 
-        // ==================== 5. CENTER ZERO-COPY GPU 3D STAGE ====================
-        egui::CentralPanel::default().frame(egui::Frame::none().fill(Color32::from_rgb(11, 14, 20))).show(ctx, |ui| {
-            // Bottom camera pill bar inside center stage
-            let total_rect = ui.max_rect();
-            let bar_h = 36.0;
-            let vp_rect = Rect::from_min_max(total_rect.min, Pos2::new(total_rect.max.x, (total_rect.max.y - bar_h).max(total_rect.min.y + 64.0)));
-            let bar_rect = Rect::from_min_max(Pos2::new(total_rect.min.x, vp_rect.max.y), total_rect.max);
-
-            // Interactive mouse area over 3D viewport (144 FPS native Orbit / Pan / Zoom!)
-            let resp = ui.allocate_rect(vp_rect, Sense::click_and_drag());
-            if resp.double_clicked() {
-                let pmj = ned_to_mujoco_pos(self.quad.state.pos_ned);
-                self.lookat = [pmj[0], pmj[1], pmj[2] + 0.2];
-                self.cam_dist = self.cam_dist.clamp(3.0, 7.5);
-            }
-            let drag = resp.drag_delta();
-            if drag.length_sq() > 0.0 {
-                let shift = ui.input(|i| i.modifiers.shift);
-                if resp.dragged_by(egui::PointerButton::Primary) && !shift {
-                    if !matches!(self.cam_mode, CameraMode::Follow | CameraMode::Orbit) {
-                        self.cam_mode = CameraMode::Orbit;
-                    }
-                    self.cam_az = (self.cam_az - drag.x as f64 * 0.35).rem_euclid(360.0);
-                    self.cam_el = (self.cam_el - drag.y as f64 * 0.30).clamp(-89.0, 89.0);
-                } else if resp.dragged_by(egui::PointerButton::Secondary)
-                    || resp.dragged_by(egui::PointerButton::Middle)
-                    || (resp.dragged_by(egui::PointerButton::Primary) && shift)
-                {
-                    self.cam_mode = CameraMode::Orbit;
-                    let az = self.cam_az.to_radians();
-                    let el = self.cam_el.to_radians();
-                    let fwd = [el.cos() * az.cos(), el.cos() * az.sin(), el.sin()];
-                    let right_raw = [fwd[1], -fwd[0], 0.0];
-                    let rn = (right_raw[0] * right_raw[0] + right_raw[1] * right_raw[1]).sqrt();
-                    let right = if rn > 1e-6 { [right_raw[0] / rn, right_raw[1] / rn, 0.0] } else { [0.0, 1.0, 0.0] };
-                    let up = [
-                        right[1] * fwd[2] - right[2] * fwd[1],
-                        right[2] * fwd[0] - right[0] * fwd[2],
-                        right[0] * fwd[1] - right[1] * fwd[0],
-                    ];
-                    let ps = self.cam_dist * 0.0020;
-                    for k in 0..3 {
-                        self.lookat[k] += (-drag.x as f64 * ps) * right[k] + (drag.y as f64 * ps) * up[k];
-                    }
-                }
-            }
-            if resp.hovered() {
-                let scroll_y = ui.input(|i| i.raw_scroll_delta.y);
-                if scroll_y.abs() > 0.0 {
-                    if !matches!(self.cam_mode, CameraMode::Follow | CameraMode::Orbit) {
-                        self.cam_mode = CameraMode::Orbit;
-                    }
-                    self.cam_dist = (self.cam_dist * 0.88_f64.powf(scroll_y as f64 / 40.0)).clamp(1.0, 45.0);
-                }
-            }
-
-            // Render native 1:1 HiDPI physical-pixel 3D viewport (4x MSAA) via MuJoCo's WGL context!
-            let (cam_int, lookat, dist, az, el) = match self.cam_mode {
-                CameraMode::Overview => (1, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
-                CameraMode::Fpv => (2, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
-                CameraMode::Chase => (0, self.chase_lookat, 2.6, self.chase_yaw, -18.0),
-                CameraMode::Follow | CameraMode::Orbit => (0, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
-            };
-            let ppp = ctx.pixels_per_point() as f64;
-            let phys_w = (vp_rect.width().max(240.0) as f64 * ppp).round();
-            let phys_h = (vp_rect.height().max(180.0) as f64 * ppp).round();
-
-            if let Ok(mut guard) = self.mj.lock() {
-                if let Some(ref mut sim) = *guard {
-                    let (max_w, max_h) = sim.offscreen_max();
-                    let scale = (max_w as f64 / phys_w).min(max_h as f64 / phys_h).min(1.0);
-                    let rw = ((phys_w * scale).round() as usize).clamp(256, max_w);
-                    let rh = ((phys_h * scale).round() as usize).clamp(192, max_h);
-                    let tex_opt = if scale >= 0.999 {
-                        TextureOptions::NEAREST
-                    } else {
-                        TextureOptions::LINEAR
-                    };
-                    if let Some(rgb) = sim.render_viewport_rgb(rw, rh, cam_int, lookat, dist, az, el, self.show_collision) {
-                        let cimg = rgb_to_color_image(&rgb, rw, rh);
-                        match &mut self.vp_tex {
-                            Some(tex) => tex.set(cimg, tex_opt),
-                            None => self.vp_tex = Some(ctx.load_texture("vp_main", cimg, tex_opt)),
-                        }
-                    }
-                }
-            }
-            if let Some(ref tex) = self.vp_tex {
-                ui.painter().image(
-                    tex.id(),
-                    vp_rect,
-                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-            }
-
-            // Translucent Aerospace HUD Overlay (top-left of 3D stage)
-            let st = self.quad.state;
-            let rpy = st.euler_rpy();
-            let spd = (st.vel_ned[0].powi(2) + st.vel_ned[1].powi(2) + st.vel_ned[2].powi(2)).sqrt();
-            let agl = (-st.pos_ned[2] - self.spec.landing_gear_height).max(0.0);
-            let state_str = if st.crashed {
-                format!("{} [{}]", lang.t("已撞机(请重置)", "CRASHED (Reset)"), self.last_hit_name)
-            } else if !self.last_hit_name.is_empty() {
-                format!("{} [{}]", lang.t("碰撞", "HIT"), self.last_hit_name)
-            } else if !st.armed {
-                lang.t("地面待命", "GROUND").to_string()
-            } else {
-                lang.t("安全", "CLEAR").to_string()
-            };
-            let hud_rect = Rect::from_min_size(vp_rect.min + Vec2::new(12.0, 12.0), Vec2::new(285.0, 118.0));
-            ui.painter().rect(
-                hud_rect,
-                Rounding::same(8.0),
-                Color32::from_rgba_unmultiplied(11, 14, 20, 200),
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(88, 166, 255, 110)),
-            );
-            let hud_lines = [
-                (
-                    format!("HeavenJo | {} | {}× | {:.0} FPS", self.spec.name.to_uppercase(), self.speed_mult, self.fps_ema),
-                    Color32::from_rgb(121, 192, 255),
-                ),
-                (
-                    format!("{}: [{:+6.2}, {:+6.2}, {:+6.2}] m", lang.t("位置", "NED"), st.pos_ned[0], st.pos_ned[1], st.pos_ned[2]),
-                    Color32::from_rgb(230, 237, 243),
-                ),
-                (
-                    format!("{}: {:5.2} m/s | {}: {:5.2} m", lang.t("速度", "Vel"), spd, lang.t("净高", "AGL"), agl),
-                    Color32::from_rgb(230, 237, 243),
-                ),
-                (
-                    format!("{}: [{:+5.1}, {:+5.1}, {:+5.1}]°", lang.t("姿态", "RPY"), rpy[0].to_degrees(), rpy[1].to_degrees(), rpy[2].to_degrees()),
-                    Color32::from_rgb(230, 237, 243),
-                ),
-                (
-                    format!("{}: {} | {:.1}V", lang.t("状态", "State"), state_str, st.battery_voltage),
-                    if st.crashed || !self.last_hit_name.is_empty() {
-                        Color32::from_rgb(255, 123, 114)
-                    } else {
-                        Color32::from_rgb(230, 237, 243)
-                    },
-                ),
-            ];
-            for (idx, (txt, col)) in hud_lines.iter().enumerate() {
-                ui.painter().text(
-                    hud_rect.min + Vec2::new(10.0, 10.0 + idx as f32 * 20.0),
-                    egui::Align2::LEFT_TOP,
-                    txt,
-                    egui::FontId::monospace(12.0),
-                    *col,
-                );
-            }
-
-            // Bottom Camera & Physics Bar
-            ui.painter().rect_filled(bar_rect, Rounding::ZERO, Color32::from_rgb(17, 22, 31));
-            let mut bar_ui = ui.new_child(egui::UiBuilder::new().max_rect(bar_rect.shrink2(Vec2::new(10.0, 4.0))));
-            bar_ui.horizontal_centered(|ui| {
-                for (m, zh, en) in [
-                    (CameraMode::Follow, "跟随旋转", "Follow"),
-                    (CameraMode::Orbit, "自由视角", "Orbit"),
-                    (CameraMode::Overview, "全局俯瞰", "Overview"),
-                    (CameraMode::Chase, "尾随视角", "Chase"),
-                    (CameraMode::Fpv, "机载第一视角", "FPV"),
-                ] {
-                    if ui.selectable_label(self.cam_mode == m, lang.t(zh, en)).clicked() {
-                        self.cam_mode = m;
-                        if m == CameraMode::Chase {
-                            self.chase_yaw = -self.quad.state.euler_rpy()[2].to_degrees();
-                        }
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.checkbox(&mut self.crash_physics, lang.t("真实撞机", "Crash Physics"));
-                    ui.checkbox(&mut self.show_collision, lang.t("碰撞体", "ColBox"));
-                    if ui.button(lang.t("聚焦飞机", "Focus")).clicked() {
-                        let pmj = ned_to_mujoco_pos(self.quad.state.pos_ned);
-                        self.lookat = [pmj[0], pmj[1], pmj[2] + 0.2];
-                    }
-                });
-            });
-        });
-
-        // Continuous smooth VSync / high-FPS refresh
         ctx.request_repaint();
     }
 
@@ -1182,7 +1462,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("HeavenJo — Native Rust MuJoCo Quadrotor Studio")
-            .with_inner_size([1380.0, 800.0])
+            .with_inner_size([1400.0, 820.0])
             .with_min_inner_size([960.0, 600.0]),
         depth_buffer: 24,
         multisampling: 4,
