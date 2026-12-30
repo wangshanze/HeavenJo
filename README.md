@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/icons/heavenjo-icon-squircle-1024.png" alt="HeavenJo" width="120" />
+  <img src="assets/icons/heavenjo-mark-transparent-1024.png" alt="HeavenJo" width="160" />
 </p>
 
 <h1 align="center">HeavenJo</h1>
