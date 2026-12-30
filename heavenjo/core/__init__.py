@@ -1,9 +1,11 @@
-"""Core physics, coordinate transforms, airframe presets, and PX4-aligned soft controller."""
+"""Core physics, coordinate transforms, airframe presets, and PX4-aligned soft controller (Rust-backed)."""
 
 from .airframes import (
     BUILTIN_AIRFRAMES,
     AirframeSpec,
     BatteryConfig,
+    CrashConfig,
+    DomainRandConfig,
     PX4Gains,
     RotorSpec,
     SensorNoiseConfig,
@@ -51,6 +53,8 @@ __all__ = [
     "BUILTIN_AIRFRAMES",
     "ControlDebug",
     "ControlMode",
+    "CrashConfig",
+    "DomainRandConfig",
     "PX4ControlAllocator",
     "PX4Gains",
     "Quad6DoF",

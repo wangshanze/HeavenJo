@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "heavenjo"
-version = "0.1.0"
-description = "HeavenJo: Accelerate Your Aerial Simulation — Lightweight MuJoCo Quadrotor Engine for RL, VLA, and PX4 Sim2Real."
+version = "0.2.0"
+description = "HeavenJo: Unified Rust Core + Python Research API — High-Speed Quadrotor Platform for RL, World Models, and PX4 Sim2Real."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

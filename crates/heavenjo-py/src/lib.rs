@@ -320,6 +320,38 @@ impl RustQuadDynamics {
             .step_with_wind(motor_cmd, dt, wind_ned.unwrap_or([0.0; 3]));
     }
 
+    /// Fuse `substeps` of controller + RK4 dynamics into a single Rust call (zero per-substep FFI overhead).
+    #[pyo3(signature = (controller, action, mode="velocity", dt=0.004, substeps=5, wind_ned=None))]
+    fn step_with_controller(
+        &mut self,
+        controller: &mut RustSoftPX4Controller,
+        action: Vec<f64>,
+        mode: &str,
+        dt: f64,
+        substeps: usize,
+        wind_ned: Option<[f64; 3]>,
+    ) -> PyResult<[f64; 4]> {
+        let m = parse_mode(mode)?;
+        let mut act = [0.0_f64; 5];
+        for (i, &v) in action.iter().take(5).enumerate() {
+            act[i] = v;
+        }
+        if action.len() < 5 {
+            act[4] = f64::NAN;
+        }
+        let wind = wind_ned.unwrap_or([0.0; 3]);
+        let mut last_u = [0.0; 4];
+        for _ in 0..substeps.max(1) {
+            last_u = if self.quad.state.armed {
+                controller.ctrl.compute_motor_commands(&self.quad.state, act, m, dt)
+            } else {
+                [0.0; 4]
+            };
+            self.quad.step_with_wind(last_u, dt, wind);
+        }
+        Ok(last_u)
+    }
+
     #[pyo3(signature = (normal_ned, penetration_m=0.0, restitution=0.35, crash_disarm=true))]
     fn apply_collision_impulse(
         &mut self,
@@ -343,6 +375,15 @@ impl RustQuadDynamics {
 
     fn set_armed(&mut self, armed: bool) {
         self.quad.state.armed = armed;
+    }
+
+    fn set_battery_voltage(&mut self, voltage: f64) {
+        self.quad.state.battery_voltage = voltage;
+    }
+
+    #[pyo3(signature = (motor_cmd, armed=true))]
+    fn motor_cmd_to_target_omega(&self, motor_cmd: [f64; 4], armed: bool) -> [f64; 4] {
+        self.quad.motor_cmd_to_target_omega(motor_cmd, armed)
     }
 
     #[allow(clippy::too_many_arguments)]

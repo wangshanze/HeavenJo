@@ -1,12 +1,17 @@
-"""HeavenJo: Accelerate Your Aerial Simulation — Lightweight MuJoCo Quadrotor Engine."""
+"""HeavenJo: Accelerate Your Aerial Simulation — Unified Rust Core + Python Research API."""
 
+from ._rust_core import rust_core
 from .core import (
     BUILTIN_AIRFRAMES,
+    DEFAULT_THR_MDL_FAC,
     GRAVITY,
     AirframeSpec,
     BatteryConfig,
     ControlDebug,
     ControlMode,
+    CrashConfig,
+    DomainRandConfig,
+    HoverCalibration,
     PX4ControlAllocator,
     PX4Gains,
     Quad6DoF,
@@ -19,29 +24,40 @@ from .core import (
     get_airframe_spec,
     make_iris_spec,
     make_x500_spec,
+    motor_cmd_to_px4_thrust,
+    px4_thrust_to_motor_cmd,
 )
 from .sim import (
     BUILTIN_DRONE_XMLS,
     BUILTIN_SCENES,
+    BatchStepResult,
     HeavenJoEnv,
+    HeavenJoVecEnv,
     MuJoCoVisualBackend,
     compose_mjcf_xml,
     load_composed_model,
 )
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
+    "rust_core",
     "GRAVITY",
+    "DEFAULT_THR_MDL_FAC",
     "AirframeSpec",
     "BatteryConfig",
     "BUILTIN_AIRFRAMES",
     "BUILTIN_DRONE_XMLS",
     "BUILTIN_SCENES",
+    "BatchStepResult",
     "ControlDebug",
     "ControlMode",
+    "CrashConfig",
+    "DomainRandConfig",
     "HeavenJoEnv",
+    "HeavenJoVecEnv",
+    "HoverCalibration",
     "MuJoCoVisualBackend",
     "PX4ControlAllocator",
     "PX4Gains",
@@ -57,4 +73,6 @@ __all__ = [
     "load_composed_model",
     "make_iris_spec",
     "make_x500_spec",
+    "motor_cmd_to_px4_thrust",
+    "px4_thrust_to_motor_cmd",
 ]
