@@ -3,8 +3,20 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::process::{Child, Command};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn wsl_command() -> Command {
+    let mut c = Command::new("wsl.exe");
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
 
 use crate::frames::{mat3_t_mul_v3, normalize_quat, quat_to_rotmat};
 use crate::quad_6dof::QuadState;
@@ -759,13 +771,16 @@ impl PX4HilBridge {
         if let Some(mut c) = self.wsl_child.take() {
             let _ = c.kill();
         }
-        // Clean up any detached px4 sitl process inside WSL2
-        let _ = Command::new("wsl.exe")
-            .args(["--", "bash", "-lc", "pkill -f 'build/px4_sitl_default/bin/px4' >/dev/null 2>&1 || true"])
+        // Clean up any detached px4 sitl process inside WSL2 (silent, zero popup window)
+        let _ = wsl_command()
+            .args(["--exec", "bash", "-lc", "pkill -9 -x px4 >/dev/null 2>&1 || true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn();
     }
 
-    /// Probe WSL2 availability, networking mode (mirrored vs nat), and PX4 SITL binary path.
+    /// Probe WSL2 availability, networking mode (mirrored vs nat), and PX4 SITL binary path (silent, zero popup!).
     pub fn check_wsl2_env(px4_dir_wsl: &str) -> Result<String, String> {
         let dir = px4_dir_wsl.trim();
         let script = format!(
@@ -785,8 +800,9 @@ impl PX4HilBridge {
              fi\n"
         );
         let cmd_arg = wsl_run_script_arg(&script);
-        let out = Command::new("wsl.exe")
+        let out = wsl_command()
             .args(["--exec", "bash", "-lc", &cmd_arg])
+            .stdin(Stdio::null())
             .output()
             .map_err(|e| format!("wsl.exe unavailable: {e}"))?;
         if !out.status.success() {
@@ -956,7 +972,13 @@ impl PX4HilBridge {
              exec ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS\n"
         );
         let cmd_arg = wsl_run_script_arg(&script);
-        match Command::new("wsl.exe").args(["--exec", "bash", "-lc", &cmd_arg]).spawn() {
+        match wsl_command()
+            .args(["--exec", "bash", "-lc", &cmd_arg])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+        {
             Ok(child) => Ok((
                 child,
                 format!("WSL2 PX4 SITL launched (THR_MDL_FAC=1.0, HOVER={hover_sq:.3} -> :{tcp_port})"),
@@ -969,8 +991,11 @@ impl PX4HilBridge {
         if let Some(mut c) = child_opt.take() {
             let _ = c.kill();
         }
-        let _ = Command::new("wsl.exe")
-            .args(["--", "bash", "-lc", "pkill -9 -x px4 >/dev/null 2>&1 || true"])
+        let _ = wsl_command()
+            .args(["--exec", "bash", "-lc", "pkill -9 -x px4 >/dev/null 2>&1 || true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
             .spawn();
     }
 

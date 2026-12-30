@@ -120,12 +120,95 @@ fn section_header(
         ui.horizontal(|ui| {
             let arrow = if *open { "▾" } else { "▸" };
             let lbl = RichText::new(format!("{arrow}  {title}")).size(14.0).strong().color(C_TEXT_HI);
-            if ui.add(egui::Label::new(lbl).sense(Sense::click())).clicked() {
+            if ui
+                .add(egui::Label::new(lbl).selectable(false).sense(Sense::click()))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
                 *open = !*open;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right_slot);
         });
     });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LogLevel {
+    Info,
+    Ok,
+    Warn,
+    Err,
+}
+
+#[derive(Debug, Clone)]
+struct LogEntry {
+    level: LogLevel,
+    text: String,
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ch.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else if c != '\r' {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn push_log(logs: &Arc<Mutex<VecDeque<LogEntry>>>, level: LogLevel, text: impl Into<String>) {
+    let clean = strip_ansi(&text.into()).trim().to_string();
+    if clean.is_empty() {
+        return;
+    }
+    if let Ok(mut q) = logs.lock() {
+        if q.len() >= 180 {
+            q.pop_front();
+        }
+        q.push_back(LogEntry { level, text: clean });
+    }
+}
+
+fn classify_px4_line(raw: &str) -> Option<(LogLevel, String)> {
+    let s = strip_ansi(raw).trim().to_string();
+    if s.is_empty()
+        || s.contains("Too many subscriptions")
+        || s.starts_with('|')
+        || s.starts_with('\\')
+        || s.starts_with("______")
+        || s.contains("selected parameter")
+        || s.contains("BSON document")
+        || s.contains("importing from")
+        || s.contains("dataman")
+        || s.contains("LED: open")
+        || s.contains("VTE for static")
+        || s.contains("uxrce_dds")
+        || s.contains("logger")
+        || s.contains("MAVLink only on localhost")
+    {
+        return None;
+    }
+    if s.contains("Ready for takeoff") || s.contains("Armed by") || s.contains("Takeoff detected") || s.contains("Simulator connected") || s.contains("home set") {
+        Some((LogLevel::Ok, s))
+    } else if s.starts_with("ERROR") || s.contains("Fail") && s.contains("ERROR") || s.contains("poll timeout") || s.contains("not built") {
+        Some((LogLevel::Err, s))
+    } else if s.starts_with("WARN") || s.contains("Preflight Fail") {
+        Some((LogLevel::Warn, s))
+    } else if s.starts_with("[HeavenJo]") || s.contains("px4 starting") || s.contains("Startup script") || s.contains("partner IP") || s.contains("Landing detected") || s.contains("Disarmed") {
+        Some((LogLevel::Info, s))
+    } else {
+        None
+    }
 }
 
 fn short_name(s: &str) -> String {
@@ -196,6 +279,7 @@ struct HeavenJoApp {
     wsl_probing: Arc<Mutex<bool>>,
     demo_child: Option<Child>,
     demo_last_line: Arc<Mutex<String>>,
+    app_logs: Arc<Mutex<VecDeque<LogEntry>>>,
     status_msg: String,
 
     // Flight control state
@@ -268,6 +352,13 @@ impl HeavenJoApp {
             Err(e) => (None, format!("MuJoCo load error: {e}")),
         };
 
+        let app_logs = Arc::new(Mutex::new(VecDeque::with_capacity(180)));
+        push_log(
+            &app_logs,
+            if mj_opt.is_some() { LogLevel::Ok } else { LogLevel::Err },
+            format!("[Studio] {status_msg}"),
+        );
+
         let now = Instant::now();
         let init_mj = ned_to_mujoco_pos(quad.state.pos_ned);
         let init_sp = [1.0, 0.0, -1.5, 0.0];
@@ -289,6 +380,7 @@ impl HeavenJoApp {
             wsl_probing: Arc::new(Mutex::new(false)),
             demo_child: None,
             demo_last_line: Arc::new(Mutex::new(String::new())),
+            app_logs,
             status_msg,
             running: true,
             speed_mult: 1,
@@ -368,6 +460,8 @@ impl HeavenJoApp {
 
         // Comfortable, readable UE5 / NVIDIA Isaac Sim typography & neutral matte charcoal visuals
         let mut style = (*ctx.style()).clone();
+        // Disable I-beam text-selection cursor on static UI labels (only TextEdit inputs show I-beam!)
+        style.interaction.selectable_labels = false;
         style.text_styles.insert(TextStyle::Body, FontId::new(13.5, FontFamily::Proportional));
         style.text_styles.insert(TextStyle::Button, FontId::new(13.5, FontFamily::Proportional));
         style.text_styles.insert(TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace));
@@ -465,8 +559,12 @@ impl HeavenJoApp {
                     sim.sync_pose_ned(self.quad.state.pos_ned, self.quad.state.quat_frd_to_ned);
                     *guard = Some(sim);
                     self.status_msg = format!("{} · {}", short_name(&self.airframe), short_name(&self.scene));
+                    push_log(&self.app_logs, LogLevel::Info, format!("[Reset] {}", self.status_msg));
                 }
-                Err(e) => self.status_msg = format!("Load error: {e}"),
+                Err(e) => {
+                    self.status_msg = format!("Load error: {e}");
+                    push_log(&self.app_logs, LogLevel::Err, format!("[Error] {e}"));
+                }
             }
         }
 
@@ -514,6 +612,7 @@ impl HeavenJoApp {
                         lang.t("保留当前场景", "Scene"),
                         short_name(&self.scene)
                     );
+                    push_log(&self.app_logs, LogLevel::Ok, format!("[XML] Airframe: {fname}"));
                 }
             }
             Ok(XmlKind::SceneOnly) => {
@@ -527,6 +626,7 @@ impl HeavenJoApp {
                         lang.t("注入机型", "Airframe"),
                         short_name(&self.airframe)
                     );
+                    push_log(&self.app_logs, LogLevel::Ok, format!("[XML] Scene: {fname}"));
                 }
             }
             Ok(XmlKind::Combined) => {
@@ -538,10 +638,12 @@ impl HeavenJoApp {
                         lang.t("已导入完整场景+飞机 XML", "Imported Combined Scene+Drone XML"),
                         fname
                     );
+                    push_log(&self.app_logs, LogLevel::Ok, format!("[XML] Combined: {fname}"));
                 }
             }
             Err(e) => {
                 self.status_msg = format!("XML error: {e}");
+                push_log(&self.app_logs, LogLevel::Err, format!("[XML] {e}"));
             }
         }
     }
@@ -782,6 +884,7 @@ impl HeavenJoApp {
         match new_mode {
             BackendMode::ManualSoftPx4 => {
                 self.status_msg = self.lang.t("已切换至手控（内置软 PX4）", "Switched to Manual Soft PX4").to_string();
+                push_log(&self.app_logs, LogLevel::Info, "[Mode] Manual Soft PX4");
             }
             BackendMode::MavlinkSoftPx4 => {
                 let st = self.quad.state;
@@ -803,8 +906,12 @@ impl HeavenJoApp {
                                 "MAVLink UDP :14540 ready (waiting for pymavlink script)",
                             )
                             .to_string();
+                        push_log(&self.app_logs, LogLevel::Ok, "[MAVLink] Virtual PX4 listening on UDP :14540");
                     }
-                    Err(e) => self.status_msg = format!("MAVLink UDP error: {e}"),
+                    Err(e) => {
+                        self.status_msg = format!("MAVLink UDP error: {e}");
+                        push_log(&self.app_logs, LogLevel::Err, format!("[MAVLink] UDP bind error: {e}"));
+                    }
                 }
             }
             BackendMode::Wsl2Px4Sitl => {
@@ -819,8 +926,12 @@ impl HeavenJoApp {
                                 "WSL2 PX4 SITL dedicated 250 Hz lockstep thread ready (TCP :4560)",
                             )
                             .to_string();
+                        push_log(&self.app_logs, LogLevel::Ok, "[SITL] Lockstep TCP :4560 listener ready");
                     }
-                    Err(e) => self.status_msg = format!("SITL TCP :4560 error: {e}"),
+                    Err(e) => {
+                        self.status_msg = format!("SITL TCP :4560 error: {e}");
+                        push_log(&self.app_logs, LogLevel::Err, format!("[SITL] TCP :4560 bind error: {e}"));
+                    }
                 }
             }
         }
@@ -858,10 +969,19 @@ impl HeavenJoApp {
                 }
                 if let Some(stdout) = child.stdout.take() {
                     let dst = Arc::clone(&self.demo_last_line);
+                    let logs = Arc::clone(&self.app_logs);
                     std::thread::spawn(move || {
                         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                             let t = line.trim().to_string();
                             if !t.is_empty() {
+                                let lvl = if t.contains("ARMED") || t.contains("Reached") || t.contains("Done") || t.contains("Connected") {
+                                    LogLevel::Ok
+                                } else if t.contains("Failed") || t.contains("Timed out") {
+                                    LogLevel::Err
+                                } else {
+                                    LogLevel::Info
+                                };
+                                push_log(&logs, lvl, t.clone());
                                 if let Ok(mut s) = dst.lock() {
                                     *s = t;
                                 }
@@ -871,10 +991,12 @@ impl HeavenJoApp {
                 }
                 if let Some(stderr) = child.stderr.take() {
                     let dst = Arc::clone(&self.demo_last_line);
+                    let logs = Arc::clone(&self.app_logs);
                     std::thread::spawn(move || {
                         for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                             let t = line.trim().to_string();
                             if !t.is_empty() {
+                                push_log(&logs, LogLevel::Err, format!("[Demo] {t}"));
                                 if let Ok(mut s) = dst.lock() {
                                     *s = format!("Demo err: {t}");
                                 }
@@ -890,6 +1012,7 @@ impl HeavenJoApp {
                         "Started 02_mavlink_offboard_demo.py (UDP :14540)",
                     )
                     .to_string();
+                push_log(&self.app_logs, LogLevel::Info, "[Demo] Started 02_mavlink_offboard_demo.py");
             }
             Err(e) => self.status_msg = format!("Failed to run Python demo: {e}"),
         }
@@ -920,10 +1043,19 @@ impl HeavenJoApp {
         let path = self.wsl_path.clone();
         let msg_arc = Arc::clone(&self.wsl_probe_msg);
         let probe_arc = Arc::clone(&self.wsl_probing);
+        let logs_arc = Arc::clone(&self.app_logs);
+        push_log(&self.app_logs, LogLevel::Info, format!("[WSL2] Checking {path} ..."));
         std::thread::spawn(move || {
             let res = match PX4HilBridge::check_wsl2_env(&path) {
-                Ok(s) => s,
-                Err(e) => format!("ERR|{e}"),
+                Ok(s) => {
+                    let lvl = if s.starts_with("OK|") { LogLevel::Ok } else { LogLevel::Warn };
+                    push_log(&logs_arc, lvl, format!("[WSL2] {s}"));
+                    s
+                }
+                Err(e) => {
+                    push_log(&logs_arc, LogLevel::Err, format!("[WSL2] {e}"));
+                    format!("ERR|{e}")
+                }
             };
             if let Ok(mut m) = msg_arc.lock() {
                 *m = res;
@@ -946,6 +1078,7 @@ impl HeavenJoApp {
                 let p = self.quad.state.pos_ned;
                 self.sp = [p[0], p[1], -1.5, self.quad.state.euler_rpy()[2].to_degrees()];
                 self.sync_sp_texts();
+                push_log(&self.app_logs, LogLevel::Ok, "[SoftPX4] Takeoff -> 1.50 m");
             }
             BackendMode::MavlinkSoftPx4 => {
                 let p = self.quad.state.pos_ned;
@@ -953,15 +1086,17 @@ impl HeavenJoApp {
                 self.mav_server.takeoff_target_ned = [p[0], p[1], -1.5];
                 self.mav_server.hold_yaw = self.quad.state.euler_rpy()[2];
                 self.mav_server.fsm = FlightFsm::Takeoff;
+                push_log(&self.app_logs, LogLevel::Ok, "[MAVLink] Takeoff -> 1.50 m");
             }
             BackendMode::Wsl2Px4Sitl => {
                 self.status_msg = self
                     .lang
                     .t(
-                        "SITL 模式下由真 PX4 固件控制起飞（请通过 QGC 或 MAVLink :14540 发送起飞指令）",
-                        "In SITL mode, PX4 firmware controls arming/takeoff via QGC or MAVLink :14540",
+                        "SITL 模式下由真 PX4 控制起飞（请点击「演示飞行」或用 QGC / pymavlink）",
+                        "In SITL mode, use Run Demo, QGC, or pymavlink :14540 to takeoff",
                     )
                     .to_string();
+                push_log(&self.app_logs, LogLevel::Warn, "[SITL] Use Run Demo or MAVLink :14540 to arm/takeoff");
             }
         }
     }
@@ -974,6 +1109,7 @@ impl HeavenJoApp {
                 let p = self.quad.state.pos_ned;
                 self.sp = [p[0], p[1], p[2].min(-0.4), self.quad.state.euler_rpy()[2].to_degrees()];
                 self.sync_sp_texts();
+                push_log(&self.app_logs, LogLevel::Info, format!("[SoftPX4] Hover at [{:.2}, {:.2}, {:.2}]", self.sp[0], self.sp[1], self.sp[2]));
             }
             BackendMode::MavlinkSoftPx4 => {
                 let p = self.quad.state.pos_ned;
@@ -981,6 +1117,7 @@ impl HeavenJoApp {
                 self.mav_server.hold_pos_ned = [p[0], p[1], p[2].min(-0.5)];
                 self.mav_server.hold_yaw = self.quad.state.euler_rpy()[2];
                 self.mav_server.fsm = FlightFsm::Hold;
+                push_log(&self.app_logs, LogLevel::Info, "[MAVLink] Hold position");
             }
             _ => {}
         }
@@ -993,9 +1130,11 @@ impl HeavenJoApp {
                 self.control_mode = ControlMode::Velocity;
                 self.sp = [0.0, 0.0, 0.6, 0.0];
                 self.sync_sp_texts();
+                push_log(&self.app_logs, LogLevel::Info, "[SoftPX4] Landing...");
             }
             BackendMode::MavlinkSoftPx4 => {
                 self.mav_server.fsm = FlightFsm::Land;
+                push_log(&self.app_logs, LogLevel::Info, "[MAVLink] Landing...");
             }
             _ => {}
         }
@@ -1104,6 +1243,9 @@ impl HeavenJoApp {
             if let Some(ref mut sim) = *guard {
                 sim.sync_pose_ned(self.quad.state.pos_ned, self.quad.state.quat_frd_to_ned);
                 if let Some(hit) = sim.get_collision(true) {
+                    if self.last_hit_name != hit.obstacle {
+                        push_log(&self.app_logs, LogLevel::Err, format!("[Collision] Hit obstacle: {}", hit.obstacle));
+                    }
                     self.last_hit_name = hit.obstacle;
                     if self.crash_physics {
                         if self.backend_mode == BackendMode::Wsl2Px4Sitl {
@@ -1170,79 +1312,53 @@ impl HeavenJoApp {
         });
     }
 
-    fn render_flight_state_table(&self, ui: &mut egui::Ui) {
-        let lang = self.lang;
-        let st = self.quad.state;
-        let rpy = st.euler_rpy();
-        let spd = (st.vel_ned[0].powi(2) + st.vel_ned[1].powi(2) + st.vel_ned[2].powi(2)).sqrt();
-        let agl = (-st.pos_ned[2] - self.spec.landing_gear_height).max(0.0);
-        let (col_txt, col_color) = if st.crashed {
-            (format!("{} [{}]", lang.t("撞机", "CRASHED"), self.last_hit_name), C_ERR)
-        } else if !self.last_hit_name.is_empty() {
-            (format!("{} [{}]", lang.t("接触", "HIT"), self.last_hit_name), C_WARN)
-        } else {
-            (lang.t("安全", "CLEAR").to_string(), C_OK)
-        };
+    fn render_log_panel(&self, ui: &mut egui::Ui) {
+        let entries: Vec<LogEntry> = self
+            .app_logs
+            .lock()
+            .map(|q| q.iter().cloned().collect())
+            .unwrap_or_default();
 
-        egui::Frame::none().inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
-            egui::Grid::new("state_props")
-                .num_columns(2)
-                .spacing([12.0, 7.0])
-                .min_col_width(92.0)
+        egui::Frame::none().inner_margin(Margin::symmetric(10.0, 8.0)).show(ui, |ui| {
+            let log_h = ui.available_height().max(150.0).min(280.0);
+            egui::Frame::none()
+                .fill(C_TROUGH)
+                .stroke(Stroke::new(1.0_f32, C_BORDER))
+                .rounding(Rounding::same(2.0))
+                .inner_margin(Margin::symmetric(8.0, 6.0))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(lang.t("位置 NED", "Position NED")).size(13.0).color(C_MUTED));
-                    ui.label(
-                        RichText::new(format!("[{:+.2}, {:+.2}, {:+.2}] m", st.pos_ned[0], st.pos_ned[1], st.pos_ned[2]))
-                            .monospace()
-                            .size(13.0)
-                            .color(C_TEXT_HI),
-                    );
-                    ui.end_row();
-
-                    ui.label(RichText::new(lang.t("净高 / 速度", "AGL / Speed")).size(13.0).color(C_MUTED));
-                    ui.label(
-                        RichText::new(format!("{:.2} m   |   {:.2} m/s", agl, spd))
-                            .monospace()
-                            .size(13.0)
-                            .color(C_TEXT_HI),
-                    );
-                    ui.end_row();
-
-                    ui.label(RichText::new(lang.t("姿态 RPY", "Attitude RPY")).size(13.0).color(C_MUTED));
-                    ui.label(
-                        RichText::new(format!(
-                            "[{:+.1}, {:+.1}, {:+.1}]°",
-                            rpy[0].to_degrees(),
-                            rpy[1].to_degrees(),
-                            rpy[2].to_degrees()
-                        ))
-                        .monospace()
-                        .size(13.0)
-                        .color(C_TEXT),
-                    );
-                    ui.end_row();
-
-                    ui.label(RichText::new(lang.t("电池状态", "Battery")).size(13.0).color(C_MUTED));
-                    ui.label(
-                        RichText::new(format!("{:.2} V  ({:.0}%)", st.battery_voltage, (st.battery_soc * 100.0).clamp(0.0, 100.0)))
-                            .monospace()
-                            .size(13.0)
-                            .color(C_TEXT),
-                    );
-                    ui.end_row();
-
-                    ui.label(RichText::new(lang.t("仿真时钟", "Sim Time")).size(13.0).color(C_MUTED));
-                    ui.label(
-                        RichText::new(format!("{:.2} s   ({}×)", st.sim_time, self.speed_mult))
-                            .monospace()
-                            .size(13.0)
-                            .color(C_TEXT),
-                    );
-                    ui.end_row();
-
-                    ui.label(RichText::new(lang.t("碰撞检测", "Collision")).size(13.0).color(C_MUTED));
-                    ui.label(RichText::new(col_txt).size(13.0).strong().color(col_color));
-                    ui.end_row();
+                    ui.set_min_width(ui.available_width());
+                    egui::ScrollArea::vertical()
+                        .id_salt("studio_console_log")
+                        .max_height(log_h)
+                        .stick_to_bottom(true)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.0;
+                            if entries.is_empty() {
+                                ui.label(
+                                    RichText::new(self.lang.t("暂无日志", "No log entries yet"))
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(C_MUTED),
+                                );
+                            } else {
+                                for entry in &entries {
+                                    let col = match entry.level {
+                                        LogLevel::Ok => C_OK,
+                                        LogLevel::Warn => C_WARN,
+                                        LogLevel::Err => C_ERR,
+                                        LogLevel::Info => C_TEXT,
+                                    };
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&entry.text).monospace().size(12.0).color(col),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+                            }
+                        });
                 });
         });
     }
@@ -1382,6 +1498,7 @@ impl HeavenJoApp {
                             if flat_button(ui, lang.t("停止 PX4", "Stop PX4"), true).clicked() {
                                 PX4HilBridge::kill_wsl2_px4_process(&mut self.wsl_child);
                                 self.status_msg = lang.t("已停止 WSL2 PX4 SITL 进程", "Stopped WSL2 PX4 SITL").to_string();
+                                push_log(&self.app_logs, LogLevel::Warn, "[SITL] Stopped WSL2 PX4 process");
                             }
                         } else if flat_button(ui, lang.t("启动 WSL2 PX4", "Launch PX4"), true).clicked() {
                             // Drop any stale TCP session & reset sim clock before spawning fresh PX4
@@ -1398,11 +1515,35 @@ impl HeavenJoApp {
                                 }
                             }
                             match PX4HilBridge::spawn_wsl2_px4_process(&self.wsl_path, 4560, self.spec.hover_throttle()) {
-                                Ok((child, msg)) => {
+                                Ok((mut child, msg)) => {
+                                    push_log(&self.app_logs, LogLevel::Info, format!("[SITL] {msg}"));
+                                    if let Some(stdout) = child.stdout.take() {
+                                        let logs = Arc::clone(&self.app_logs);
+                                        std::thread::spawn(move || {
+                                            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                                                if let Some((lvl, txt)) = classify_px4_line(&line) {
+                                                    push_log(&logs, lvl, txt);
+                                                }
+                                            }
+                                        });
+                                    }
+                                    if let Some(stderr) = child.stderr.take() {
+                                        let logs = Arc::clone(&self.app_logs);
+                                        std::thread::spawn(move || {
+                                            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                                                if let Some((lvl, txt)) = classify_px4_line(&line) {
+                                                    push_log(&logs, lvl, txt);
+                                                }
+                                            }
+                                        });
+                                    }
                                     self.wsl_child = Some(child);
                                     self.status_msg = msg;
                                 }
-                                Err(msg) => self.status_msg = msg,
+                                Err(msg) => {
+                                    push_log(&self.app_logs, LogLevel::Err, format!("[SITL] {msg}"));
+                                    self.status_msg = msg;
+                                }
                             }
                         }
                         if demo_running {
@@ -1968,12 +2109,24 @@ impl eframe::App for HeavenJoApp {
                                     self.render_rotors_table(ui);
                                 }
 
-                                // Section 4: Flight State Summary (fills the inspector cleanly with high-value telemetry!)
-                                section_header(ui, &mut self.sec_state, lang.t("实时状态", "Flight State"), |ui| {
-                                    ui.label(RichText::new(self.spec.name.to_uppercase()).monospace().size(12.5).color(C_MUTED));
+                                // Section 4: Embedded Console Log (replaces black cmd/WSL popups!)
+                                section_header(ui, &mut self.sec_state, lang.t("运行日志", "Console Log"), |ui| {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new(lang.t("清空", "Clear")).size(12.0).color(C_MUTED))
+                                                .fill(Color32::TRANSPARENT)
+                                                .stroke(Stroke::NONE)
+                                                .min_size(Vec2::new(0.0, 20.0)),
+                                        )
+                                        .clicked()
+                                    {
+                                        if let Ok(mut q) = self.app_logs.lock() {
+                                            q.clear();
+                                        }
+                                    }
                                 });
                                 if self.sec_state {
-                                    self.render_flight_state_table(ui);
+                                    self.render_log_panel(ui);
                                 }
                             }
 
