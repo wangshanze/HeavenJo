@@ -208,6 +208,12 @@ HjMjSim* hj_mj_load_file(const char* xml_path, char* err_buf, int err_len) {
     }
     mjModel* m = g_api.mj_loadXML(xml_path, NULL, err_buf, err_len);
     if (!m) return NULL;
+    /* Guarantee crisp native HiDPI offscreen rendering + 4x MSAA + high-res shadows */
+    if (m->vis.global.offwidth < 2560) m->vis.global.offwidth = 2560;
+    if (m->vis.global.offheight < 1600) m->vis.global.offheight = 1600;
+    if (m->vis.quality.offsamples < 4) m->vis.quality.offsamples = 4;
+    if (m->vis.quality.shadowsize < 2048) m->vis.quality.shadowsize = 2048;
+
     mjData* d = g_api.mj_makeData(m);
     if (!d) {
         g_api.mj_deleteModel(m);
@@ -347,6 +353,18 @@ int hj_mj_get_collision(
         if (out_name && out_name_len > 0) snprintf(out_name, out_name_len, "%s", best_name);
     }
     return hit;
+}
+
+void hj_mj_get_offscreen_max(HjMjSim* sim, int* out_w, int* out_h) {
+    if (!sim) {
+        if (out_w) *out_w = 1280;
+        if (out_h) *out_h = 960;
+        return;
+    }
+    int w = sim->gl_ready ? sim->con.offWidth : sim->m->vis.global.offwidth;
+    int h = sim->gl_ready ? sim->con.offHeight : sim->m->vis.global.offheight;
+    if (out_w) *out_w = w > 0 ? w : 1280;
+    if (out_h) *out_h = h > 0 ? h : 960;
 }
 
 /*

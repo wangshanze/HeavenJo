@@ -559,9 +559,9 @@ impl eframe::App for HeavenJoApp {
             self.last_vision_t = now;
             if let Ok(mut guard) = self.mj.lock() {
                 if let Some(ref mut sim) = *guard {
-                    if let Some((rgb, dep)) = sim.render_fpv_rgb_depth(160, 120, 10.0) {
-                        let img_rgb = rgb_to_color_image(&rgb, 160, 120);
-                        let img_dep = depth_to_color_image(&dep, 160, 120, 0.3, 10.0);
+                    if let Some((rgb, dep)) = sim.render_fpv_rgb_depth(256, 192, 10.0) {
+                        let img_rgb = rgb_to_color_image(&rgb, 256, 192);
+                        let img_dep = depth_to_color_image(&dep, 256, 192, 0.3, 10.0);
                         match &mut self.fpv_tex {
                             Some(tex) => tex.set(img_rgb, TextureOptions::LINEAR),
                             None => self.fpv_tex = Some(ctx.load_texture("fpv_rgb", img_rgb, TextureOptions::LINEAR)),
@@ -1036,26 +1036,33 @@ impl eframe::App for HeavenJoApp {
                 }
             }
 
-            // Render aspect-matched 3D viewport via MuJoCo's dedicated WGL Compatibility context & upload to GPU texture!
+            // Render native 1:1 HiDPI physical-pixel 3D viewport (4x MSAA) via MuJoCo's WGL context!
             let (cam_int, lookat, dist, az, el) = match self.cam_mode {
                 CameraMode::Overview => (1, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
                 CameraMode::Fpv => (2, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
                 CameraMode::Chase => (0, self.chase_lookat, 2.6, self.chase_yaw, -18.0),
                 CameraMode::Follow | CameraMode::Orbit => (0, self.lookat, self.cam_dist, self.cam_az, self.cam_el),
             };
-            let vw_raw = vp_rect.width().max(240.0) as f64;
-            let vh_raw = vp_rect.height().max(180.0) as f64;
-            let scale = (960.0 / vw_raw).min(640.0 / vh_raw).min(1.0);
-            let rw = (((vw_raw * scale) as usize) / 8 * 8).max(256);
-            let rh = (((vh_raw * scale) as usize) / 8 * 8).max(192);
+            let ppp = ctx.pixels_per_point() as f64;
+            let phys_w = (vp_rect.width().max(240.0) as f64 * ppp).round();
+            let phys_h = (vp_rect.height().max(180.0) as f64 * ppp).round();
 
             if let Ok(mut guard) = self.mj.lock() {
                 if let Some(ref mut sim) = *guard {
+                    let (max_w, max_h) = sim.offscreen_max();
+                    let scale = (max_w as f64 / phys_w).min(max_h as f64 / phys_h).min(1.0);
+                    let rw = ((phys_w * scale).round() as usize).clamp(256, max_w);
+                    let rh = ((phys_h * scale).round() as usize).clamp(192, max_h);
+                    let tex_opt = if scale >= 0.999 {
+                        TextureOptions::NEAREST
+                    } else {
+                        TextureOptions::LINEAR
+                    };
                     if let Some(rgb) = sim.render_viewport_rgb(rw, rh, cam_int, lookat, dist, az, el, self.show_collision) {
                         let cimg = rgb_to_color_image(&rgb, rw, rh);
                         match &mut self.vp_tex {
-                            Some(tex) => tex.set(cimg, TextureOptions::LINEAR),
-                            None => self.vp_tex = Some(ctx.load_texture("vp_main", cimg, TextureOptions::LINEAR)),
+                            Some(tex) => tex.set(cimg, tex_opt),
+                            None => self.vp_tex = Some(ctx.load_texture("vp_main", cimg, tex_opt)),
                         }
                     }
                 }

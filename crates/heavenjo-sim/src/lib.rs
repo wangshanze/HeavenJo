@@ -18,6 +18,7 @@ extern "C" {
     fn hj_mj_load_file(xml_path: *const c_char, err_buf: *mut c_char, err_len: c_int) -> *mut HjMjSim;
     fn hj_mj_free_gl(sim: *mut HjMjSim);
     fn hj_mj_free(sim: *mut HjMjSim);
+    fn hj_mj_get_offscreen_max(sim: *mut HjMjSim, out_w: *mut c_int, out_h: *mut c_int);
     fn hj_mj_sync_pose(sim: *mut HjMjSim, pos_mj: *const c_double, quat_mj: *const c_double);
     fn hj_mj_get_collision(
         sim: *mut HjMjSim,
@@ -120,6 +121,14 @@ impl MujocoSim {
             return Err(format!("MuJoCo failed to compile XML: {msg}"));
         }
         Ok(Self { ptr, temp_xml: tmp_xml })
+    }
+
+    #[inline]
+    pub fn offscreen_max(&self) -> (usize, usize) {
+        let mut w: c_int = 2560;
+        let mut h: c_int = 1600;
+        unsafe { hj_mj_get_offscreen_max(self.ptr, &mut w, &mut h) };
+        (w.max(256) as usize, h.max(192) as usize)
     }
 
     #[inline]
