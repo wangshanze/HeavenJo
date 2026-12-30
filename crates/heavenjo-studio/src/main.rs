@@ -7,8 +7,11 @@
 mod i18n;
 
 use std::collections::VecDeque;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -193,6 +196,7 @@ struct HeavenJoApp {
     wsl_probe_msg: Arc<Mutex<String>>,
     wsl_probing: Arc<Mutex<bool>>,
     demo_child: Option<Child>,
+    demo_last_line: Arc<Mutex<String>>,
     status_msg: String,
 
     // Flight control state
@@ -285,6 +289,7 @@ impl HeavenJoApp {
             wsl_probe_msg: Arc::new(Mutex::new(String::new())),
             wsl_probing: Arc::new(Mutex::new(false)),
             demo_child: None,
+            demo_last_line: Arc::new(Mutex::new(String::new())),
             status_msg,
             running: true,
             speed_mult: 1,
@@ -837,19 +842,53 @@ impl HeavenJoApp {
             return;
         };
         let py = find_python_exe();
-        match Command::new(&py)
+        let mut cmd = Command::new(&py);
+        cmd.arg("-u")
             .arg(&script)
             .arg("--url")
             .arg("udpin:0.0.0.0:14540")
-            .spawn()
-        {
-            Ok(child) => {
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        match cmd.spawn() {
+            Ok(mut child) => {
+                if let Ok(mut s) = self.demo_last_line.lock() {
+                    *s = "[pymavlink] Starting demo...".to_string();
+                }
+                if let Some(stdout) = child.stdout.take() {
+                    let dst = Arc::clone(&self.demo_last_line);
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                            let t = line.trim().to_string();
+                            if !t.is_empty() {
+                                if let Ok(mut s) = dst.lock() {
+                                    *s = t;
+                                }
+                            }
+                        }
+                    });
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    let dst = Arc::clone(&self.demo_last_line);
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                            let t = line.trim().to_string();
+                            if !t.is_empty() {
+                                if let Ok(mut s) = dst.lock() {
+                                    *s = format!("Demo err: {t}");
+                                }
+                            }
+                        }
+                    });
+                }
                 self.demo_child = Some(child);
                 self.status_msg = self
                     .lang
                     .t(
-                        "已启动示例脚本 02_mavlink_offboard_demo.py（正在通过 UDP :14540 控制飞行）",
-                        "Started 02_mavlink_offboard_demo.py over UDP :14540",
+                        "已启动示例脚本 02_mavlink_offboard_demo.py（UDP :14540）",
+                        "Started 02_mavlink_offboard_demo.py (UDP :14540)",
                     )
                     .to_string();
             }
@@ -1541,6 +1580,13 @@ impl eframe::App for HeavenJoApp {
 
         self.handle_keyboard_flight(ctx, dt_wall);
         self.step_simulation(dt_wall);
+
+        // Surface live demo script progress directly in the bottom status bar!
+        if let Ok(mut s) = self.demo_last_line.lock() {
+            if !s.is_empty() {
+                self.status_msg = std::mem::take(&mut *s);
+            }
+        }
 
         // Update 20 Hz telemetry ring buffers
         if now.duration_since(self.last_plot_t).as_secs_f64() >= 0.05 {
