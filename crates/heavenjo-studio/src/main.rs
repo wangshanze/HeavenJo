@@ -136,18 +136,17 @@ fn short_name(s: &str) -> String {
 }
 
 fn find_demo_script() -> Option<PathBuf> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let mut cands = vec![
-        cwd.join("examples").join("02_mavlink_offboard_demo.py"),
-        cwd.join("..").join("examples").join("02_mavlink_offboard_demo.py"),
-        PathBuf::from(r"D:\phd\2026\HeavenJo\examples\02_mavlink_offboard_demo.py"),
-    ];
+    let mut cands = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             cands.push(dir.join("examples").join("02_mavlink_offboard_demo.py"));
             cands.push(dir.join("..").join("..").join("examples").join("02_mavlink_offboard_demo.py"));
         }
     }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    cands.push(cwd.join("examples").join("02_mavlink_offboard_demo.py"));
+    cands.push(cwd.join("..").join("examples").join("02_mavlink_offboard_demo.py"));
+    cands.push(PathBuf::from(r"D:\phd\2026\HeavenJo\examples\02_mavlink_offboard_demo.py"));
     cands.into_iter().find(|p| p.exists())
 }
 

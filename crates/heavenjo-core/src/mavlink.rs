@@ -50,6 +50,26 @@ const DEFAULT_HOME_ALT_M: f64 = 488.0;
 const EARTH_RADIUS_M: f64 = 6_371_000.0;
 const MAG_FIELD_NED_GAUSS: [f64; 3] = [0.215, 0.010, 0.430];
 
+fn b64_encode(input: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((input.len() + 2) / 3 * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(T[((n >> 18) & 63) as usize] as char);
+        out.push(T[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { T[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn wsl_run_script_arg(script: &str) -> String {
+    format!("echo {} | base64 -d | bash", b64_encode(script.as_bytes()))
+}
+
 #[inline]
 fn crc_accumulate(byte: u8, crc: u16) -> u16 {
     let mut tmp = byte ^ (crc & 0xFF) as u8;
@@ -747,21 +767,26 @@ impl PX4HilBridge {
 
     /// Probe WSL2 availability, networking mode (mirrored vs nat), and PX4 SITL binary path.
     pub fn check_wsl2_env(px4_dir_wsl: &str) -> Result<String, String> {
-        let probe = format!(
-            "NET_MODE=$(wslinfo --networking-mode 2>/dev/null || echo nat); \
-             if [ \"$NET_MODE\" = \"mirrored\" ]; then SIM_HOST=127.0.0.1; \
-             else SIM_HOST=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}'); fi; \
-             if [ -x {dir}/build/px4_sitl_default/bin/px4 ]; then \
-               echo \"OK|PX4_READY|MODE=$NET_MODE HOST=$SIM_HOST\"; \
-             elif [ -d {dir} ]; then \
-               echo \"WARN|DIR_NO_BUILD|MODE=$NET_MODE HOST=$SIM_HOST\"; \
-             else \
-               echo \"WARN|DIR_NOT_FOUND|MODE=$NET_MODE HOST=$SIM_HOST\"; \
-             fi",
-            dir = px4_dir_wsl.trim()
+        let dir = px4_dir_wsl.trim();
+        let script = format!(
+            "NET_MODE=$(wslinfo --networking-mode 2>/dev/null | tr -d '\\r\\n' || echo nat)\n\
+             if [ \"$NET_MODE\" = \"mirrored\" ]; then\n\
+               SIM_HOST=127.0.0.1\n\
+             else\n\
+               SIM_HOST=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}')\n\
+               [ -z \"$SIM_HOST\" ] && SIM_HOST=127.0.0.1\n\
+             fi\n\
+             if [ -x {dir}/build/px4_sitl_default/bin/px4 ]; then\n\
+               echo \"OK|PX4_READY|MODE=$NET_MODE HOST=$SIM_HOST\"\n\
+             elif [ -d {dir} ]; then\n\
+               echo \"WARN|DIR_NO_BUILD|MODE=$NET_MODE HOST=$SIM_HOST\"\n\
+             else\n\
+               echo \"WARN|DIR_NOT_FOUND|MODE=$NET_MODE HOST=$SIM_HOST\"\n\
+             fi\n"
         );
+        let cmd_arg = wsl_run_script_arg(&script);
         let out = Command::new("wsl.exe")
-            .args(["--", "bash", "-lc", &probe])
+            .args(["--exec", "bash", "-lc", &cmd_arg])
             .output()
             .map_err(|e| format!("wsl.exe unavailable: {e}"))?;
         if !out.status.success() {
@@ -905,28 +930,33 @@ impl PX4HilBridge {
         self.peer_label = format!("Waiting TCP :{}", self.tcp_port);
     }
 
-    /// Spawn WSL2 PX4 SITL fully asynchronously (ZERO blocking `.status()` on UI thread!).
+    /// Spawn WSL2 PX4 SITL fully asynchronously via quote-proof Base64 bash script (ZERO wsl.exe quoting bugs!).
     pub fn spawn_wsl2_px4_process(px4_dir_wsl: &str, tcp_port: u16, hover_throttle: f64) -> Result<(Child, String), String> {
         let hover_sq = (hover_throttle * hover_throttle).clamp(0.25, 0.80);
-        let bash_cmd = format!(
-            "pkill -9 -x px4 >/dev/null 2>&1 || true; \
-             sleep 0.25; \
-             cd {dir} && \
-             if [ ! -x build/px4_sitl_default/bin/px4 ]; then echo 'PX4 binary not built yet'; exit 2; fi; \
-             NET_MODE=$(wslinfo --networking-mode 2>/dev/null | tr -d '\\r\\n' || echo nat); \
-             if [ \"$NET_MODE\" = \"mirrored\" ]; then \
-               SIM_HOST=127.0.0.1; \
-             else \
-               SIM_HOST=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}'); \
-               [ -z \"$SIM_HOST\" ] && SIM_HOST=127.0.0.1; \
-             fi; \
-             PX4_SIM_MODEL=none_iris PX4_SIM_HOSTNAME=\"$SIM_HOST\" \
-             PX4_PARAM_THR_MDL_FAC=1.0 PX4_PARAM_MPC_THR_HOVER={hover_sq:.3} \
-             PX4_PARAM_COM_SPOOLUP_TIME=0.4 PX4_PARAM_MPC_TKO_RAMP_T=0.3 \
-             ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS",
-            dir = px4_dir_wsl.trim()
+        let dir = px4_dir_wsl.trim();
+        let script = format!(
+            "pkill -9 -x px4 >/dev/null 2>&1 || true\n\
+             sleep 0.25\n\
+             cd {dir} || exit 2\n\
+             if [ ! -x build/px4_sitl_default/bin/px4 ]; then echo 'PX4 binary not built yet'; exit 2; fi\n\
+             NET_MODE=$(wslinfo --networking-mode 2>/dev/null | tr -d '\\r\\n' || echo nat)\n\
+             if [ \"$NET_MODE\" = \"mirrored\" ]; then\n\
+               SIM_HOST=127.0.0.1\n\
+             else\n\
+               SIM_HOST=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}')\n\
+               [ -z \"$SIM_HOST\" ] && SIM_HOST=127.0.0.1\n\
+             fi\n\
+             echo \"[HeavenJo] Starting PX4 SITL (MODE=$NET_MODE SIM_HOST=$SIM_HOST HOVER={hover_sq:.3})\"\n\
+             export PX4_SIM_MODEL=none_iris\n\
+             export PX4_SIM_HOSTNAME=\"$SIM_HOST\"\n\
+             export PX4_PARAM_THR_MDL_FAC=1.0\n\
+             export PX4_PARAM_MPC_THR_HOVER={hover_sq:.3}\n\
+             export PX4_PARAM_COM_SPOOLUP_TIME=0.4\n\
+             export PX4_PARAM_MPC_TKO_RAMP_T=0.3\n\
+             exec ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS\n"
         );
-        match Command::new("wsl.exe").args(["--", "bash", "-lc", &bash_cmd]).spawn() {
+        let cmd_arg = wsl_run_script_arg(&script);
+        match Command::new("wsl.exe").args(["--exec", "bash", "-lc", &cmd_arg]).spawn() {
             Ok(child) => Ok((
                 child,
                 format!("WSL2 PX4 SITL launched (THR_MDL_FAC=1.0, HOVER={hover_sq:.3} -> :{tcp_port})"),
