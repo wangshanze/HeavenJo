@@ -1,19 +1,23 @@
 //! HeavenJo Core — Native Rust PX4-calibrated 6-DoF quadrotor physics, SoftPX4 controller, and MAVLink/SITL stack.
 
 pub mod airframes;
+pub mod domain_rand;
 pub mod frames;
 pub mod mavlink;
 pub mod quad_6dof;
+pub mod sensors;
 pub mod soft_px4;
 pub mod thrust_mapper;
 pub mod vec_env;
 
 pub use airframes::{AirframeSpec, BatteryConfig, PX4Gains, RotorSpec};
+pub use domain_rand::{DomainRandConfig, SampledDomainParams};
 pub use frames::{Quat, Vec3, GRAVITY};
 pub use mavlink::{
     FlightFsm, OwnedWslPx4Process, PX4HilBridge, PX4InstanceConfig, VirtualPX4Server,
 };
-pub use quad_6dof::{Quad6DoF, QuadState};
+pub use quad_6dof::{CrashConfig, Quad6DoF, QuadState};
+pub use sensors::{sample_sensors, SensorConfig, SensorMeasurement, SimRng};
 pub use soft_px4::{ControlMode, PX4ControlAllocator, SoftPX4Controller};
 pub use thrust_mapper::{
     motor_cmd_to_px4_thrust, px4_thrust_to_motor_cmd, HoverCalibration, ThrustCurveMode,
@@ -123,6 +127,104 @@ mod tests {
                 -spec.landing_gear_height
             );
             assert!(quad.state.on_ground);
+            assert!(!quad.state.crashed, "{name} normal 0.65 m/s touchdown should NOT flag crash");
         }
+    }
+
+    #[test]
+    fn test_extreme_ground_contact_freefall_tilted_horizontal_and_timesteps() {
+        for name in ["x500", "iris"] {
+            let spec = AirframeSpec::from_name(name).unwrap();
+
+            // 1. 0.5m and 2.0m motor-off free-fall: true IMU unclipped (>16g), sensor IMU clipped at ±16g, crash flagged
+            for drop_h in [0.5_f64, 2.0_f64] {
+                let mut quad = Quad6DoF::new(spec.clone());
+                let z0 = -spec.landing_gear_height - drop_h;
+                quad.reset([0.0, 0.0, z0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
+                let mut rng = SimRng::from_seed(42);
+                let scfg = SensorConfig::default();
+                let mut peak_true_g = 0.0_f64;
+                let mut peak_meas_g = 0.0_f64;
+                let mut saw_sat = false;
+                for _ in 0..500 {
+                    let st = quad.step([0.0; 4], 0.004);
+                    assert!(st.pos_ned.iter().all(|v| v.is_finite()));
+                    assert!(st.vel_ned.iter().all(|v| v.is_finite()));
+                    assert!(st.imu_accel_frd.iter().all(|v| v.is_finite()));
+                    let meas = sample_sensors(&st, &scfg, &mut rng);
+                    peak_true_g = peak_true_g.max(frames::v3_norm(st.imu_accel_frd) / GRAVITY);
+                    peak_meas_g = peak_meas_g.max(frames::v3_norm(meas.accel_frd) / GRAVITY);
+                    saw_sat |= meas.accel_saturated;
+                }
+                assert!(quad.state.crashed, "{name} {drop_h}m free-fall must flag crash");
+                assert!(quad.state.last_impact_speed_mps > 2.8, "{name} {drop_h}m impact speed too low");
+                assert!(peak_true_g > 16.0, "{name} {drop_h}m true physical peak should not be clipped: {peak_true_g:.2}g");
+                assert!(saw_sat, "{name} {drop_h}m sensor model should flag accel saturation");
+                assert!(peak_meas_g <= 16.01, "{name} {drop_h}m sensor accel exceeded 16g clip: {peak_meas_g:.2}g");
+                assert!(quad.state.vel_ned[2].abs() < 0.05, "{name} {drop_h}m failed to settle after crash");
+            }
+
+            // 2. Tilted touchdown (25 deg roll, 15 deg pitch) with horizontal skid velocity (3.5 m/s)
+            {
+                let mut quad = Quad6DoF::new(spec.clone());
+                let q0 = frames::euler_to_quat(25.0_f64.to_radians(), 15.0_f64.to_radians(), 0.0);
+                quad.reset([0.0, 0.0, -0.35], [3.5, -1.5, 1.2], q0, false, false);
+                for _ in 0..750 {
+                    let st = quad.step([0.0; 4], 0.004);
+                    assert!(st.pos_ned.iter().all(|v| v.is_finite()));
+                    assert!(st.vel_ned.iter().all(|v| v.is_finite()));
+                    assert!(st.omega_frd.iter().all(|v| v.is_finite()));
+                }
+                assert!(quad.state.on_ground, "{name} tilted skid landing failed to settle on ground");
+                assert!(frames::v3_norm(quad.state.vel_ned) < 0.15, "{name} horizontal friction failed to stop skid");
+            }
+
+            // 3. Multi-timestep numerical stability (200 Hz, 250 Hz, 500 Hz, 1000 Hz)
+            for dt in [0.005_f64, 0.004, 0.002, 0.001] {
+                let mut quad = Quad6DoF::new(spec.clone());
+                let z0 = -spec.landing_gear_height - 0.5;
+                quad.reset([0.0, 0.0, z0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], false, false);
+                let n_steps = (1.5 / dt).round() as usize;
+                for _ in 0..n_steps {
+                    let st = quad.step([0.0; 4], dt);
+                    assert!(st.pos_ned.iter().all(|v| v.is_finite()));
+                    assert!(st.vel_ned.iter().all(|v| v.is_finite()));
+                }
+                assert!(quad.state.on_ground);
+                assert!(frames::v3_norm(quad.state.vel_ned) < 0.1);
+            }
+        }
+    }
+
+    #[test]
+    fn test_domain_randomization_and_controller_exposure_toggle() {
+        let spec = AirframeSpec::x500();
+        let scfg = SensorConfig { enabled: true, ..SensorConfig::default() };
+        let mut cfg = DomainRandConfig {
+            enabled: true,
+            mass_scale_range: [0.85, 1.15],
+            inertia_scale_range: [0.85, 1.15],
+            motor_constant_scale_range: [0.9, 1.1],
+            motor_tau_scale_range: [0.8, 1.2],
+            drag_scale_range: [0.5, 1.5],
+            wind_ned_min: [-2.0, -2.0, -0.5],
+            wind_ned_max: [2.0, 2.0, 0.5],
+            battery_soc_range: [0.5, 1.0],
+            enable_battery_sag: Some(true),
+            sensor_noise_scale_range: [0.5, 1.5],
+            action_delay_steps_range: [0, 2],
+            obs_delay_steps_range: [0, 2],
+            expose_randomized_params_to_controller: false,
+        };
+        let mut rng = SimRng::from_seed(12345);
+        let p_hidden = cfg.sample(&spec, &scfg, &mut rng);
+        assert!((p_hidden.plant_spec.mass - spec.mass).abs() > 1e-6);
+        assert!((p_hidden.controller_spec.mass - spec.mass).abs() < 1e-12);
+        assert!((p_hidden.plant_spec.hover_thrust_norm() - spec.hover_thrust_norm()).abs() > 1e-4);
+
+        cfg.expose_randomized_params_to_controller = true;
+        let p_exposed = cfg.sample(&spec, &scfg, &mut rng);
+        assert!((p_exposed.controller_spec.mass - p_exposed.plant_spec.mass).abs() < 1e-12);
+        assert!((p_exposed.controller_spec.hover_thrust_norm() - p_exposed.plant_spec.hover_thrust_norm()).abs() < 1e-12);
     }
 }

@@ -20,8 +20,9 @@ fn wsl_command() -> Command {
 }
 
 use crate::airframes::AirframeSpec;
-use crate::frames::{mat3_t_mul_v3, normalize_quat, quat_to_rotmat};
+use crate::frames::normalize_quat;
 use crate::quad_6dof::QuadState;
+use crate::sensors::{sample_sensors, SensorConfig, SimRng};
 use crate::soft_px4::ControlMode;
 use crate::thrust_mapper::DEFAULT_THR_MDL_FAC;
 
@@ -65,9 +66,7 @@ const PX4_SUB_LAND: u32 = 6;
 
 const DEFAULT_HOME_LAT_DEG: f64 = 47.397742;
 const DEFAULT_HOME_LON_DEG: f64 = 8.545594;
-const DEFAULT_HOME_ALT_M: f64 = 488.0;
 const EARTH_RADIUS_M: f64 = 6_371_000.0;
-const MAG_FIELD_NED_GAUSS: [f64; 3] = [0.215, 0.010, 0.430];
 
 fn b64_encode(input: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -830,7 +829,8 @@ pub struct PX4HilBridge {
     seq: u8,
     lockstep_time_us: u64,
     last_gps_time_us: u64,
-    rng_state: u64,
+    pub sensor_cfg: SensorConfig,
+    rng: SimRng,
 }
 
 impl PX4HilBridge {
@@ -861,24 +861,9 @@ impl PX4HilBridge {
             seq: 0,
             lockstep_time_us: 0,
             last_gps_time_us: 0,
-            rng_state: 0x9E37_79B9_7F4A_7C15,
+            sensor_cfg: SensorConfig::px4_hil_default(),
+            rng: SimRng::from_seed(0x9E37_79B9_7F4A_7C15 ^ (cfg.instance_id as u64)),
         }
-    }
-
-    #[inline]
-    fn next_noise(&mut self, sigma: f64) -> f64 {
-        // Fast xorshift64* -> approximate zero-mean triangular/Gaussian noise (prevents PX4 stuck-sensor fault)
-        let mut s = 0.0;
-        for _ in 0..3 {
-            let mut x = self.rng_state;
-            x ^= x >> 12;
-            x ^= x << 25;
-            x ^= x >> 27;
-            self.rng_state = x;
-            let u = ((x.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
-            s += u - 0.5;
-        }
-        s * sigma * 2.0
     }
 
     pub fn start(&mut self) -> std::io::Result<()> {
@@ -1002,22 +987,21 @@ impl PX4HilBridge {
         self.lockstep_time_us = (self.lockstep_time_us + 4000).max(desired_us);
         let t_us = self.lockstep_time_us;
 
-        // Build HIL_SENSOR (65 bytes) with tiny realistic IMU/Mag/Baro noise so PX4 EKF2 fuses cleanly
-        let r = quat_to_rotmat(state.quat_frd_to_ned);
-        let mag = mat3_t_mul_v3(&r, MAG_FIELD_NED_GAUSS);
-        let alt_msl = DEFAULT_HOME_ALT_M - state.pos_ned[2];
-        let pressure = 1013.25 * (1.0 - 2.25577e-5 * alt_msl).powf(5.25588);
+        // Build HIL_SENSOR (65 bytes) via hardware-realistic SensorModel (±16g accel, ±2000 deg/s gyro)
+        // Sensor clipping & noise NEVER alter physical truth in QuadState!
+        let meas = sample_sensors(state, &self.sensor_cfg, &mut self.rng);
+        let alt_msl = meas.baro_alt_msl_m;
 
-        let ax = (state.imu_accel_frd[0] + self.next_noise(0.01)) as f32;
-        let ay = (state.imu_accel_frd[1] + self.next_noise(0.01)) as f32;
-        let az = (state.imu_accel_frd[2] + self.next_noise(0.01)) as f32;
-        let gx = (state.omega_frd[0] + self.next_noise(0.0005)) as f32;
-        let gy = (state.omega_frd[1] + self.next_noise(0.0005)) as f32;
-        let gz = (state.omega_frd[2] + self.next_noise(0.0005)) as f32;
-        let mx = (mag[0] + self.next_noise(0.001)) as f32;
-        let my = (mag[1] + self.next_noise(0.001)) as f32;
-        let mz = (mag[2] + self.next_noise(0.001)) as f32;
-        let pres = (pressure + self.next_noise(0.01)) as f32;
+        let ax = meas.accel_frd[0] as f32;
+        let ay = meas.accel_frd[1] as f32;
+        let az = meas.accel_frd[2] as f32;
+        let gx = meas.gyro_frd[0] as f32;
+        let gy = meas.gyro_frd[1] as f32;
+        let gz = meas.gyro_frd[2] as f32;
+        let mx = meas.mag_frd[0] as f32;
+        let my = meas.mag_frd[1] as f32;
+        let mz = meas.mag_frd[2] as f32;
+        let pres = meas.baro_pressure_hpa as f32;
 
         let mut sp = [0u8; 65];
         sp[0..8].copy_from_slice(&t_us.to_le_bytes());
