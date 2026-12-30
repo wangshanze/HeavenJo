@@ -1,7 +1,7 @@
 //! Official PX4-Autopilot airframe presets (`x500` 4001_gz_x500 & `iris` 10015_gazebo-classic_iris).
 
 use crate::frames::{Vec3, GRAVITY};
-use crate::thrust_mapper::ThrustMapperConfig;
+use crate::thrust_mapper::{HoverCalibration, ThrustMapper, ThrustMapperConfig, DEFAULT_THR_MDL_FAC};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -125,35 +125,61 @@ pub struct AirframeSpec {
     pub collision_radius: f64,
     pub landing_gear_height: f64,
     pub rotors: [RotorSpec; 4],
+    pub thr_mdl_fac: f64,
     pub gains: PX4Gains,
     pub battery: BatteryConfig,
 }
 
 impl AirframeSpec {
     pub fn max_specific_thrust(&self) -> f64 {
-        4.0 * self.motor_constant * self.max_rot_velocity * self.max_rot_velocity / self.mass
+        (self.rotors.len() as f64) * self.motor_constant * self.max_rot_velocity * self.max_rot_velocity / self.mass
     }
 
     pub fn hover_rot_velocity(&self) -> f64 {
-        ((self.mass * GRAVITY) / (4.0 * self.motor_constant)).max(0.0).sqrt()
+        ((self.mass * GRAVITY) / ((self.rotors.len() as f64) * self.motor_constant)).max(0.0).sqrt()
     }
 
-    pub fn hover_throttle(&self) -> f64 {
+    /// Hover motor command `u_hover` in `[0, 1]` at nominal voltage (input to `Quad6DoF`).
+    pub fn hover_motor_cmd(&self) -> f64 {
         let span = (self.max_rot_velocity - self.idle_rot_velocity).max(1e-6);
         ((self.hover_rot_velocity() - self.idle_rot_velocity) / span).clamp(0.05, 0.95)
     }
 
+    /// Backward-compatible alias for `hover_motor_cmd()` (`u_hover` in `[0, 1]`).
+    pub fn hover_throttle(&self) -> f64 {
+        self.hover_motor_cmd()
+    }
+
+    /// PX4 normalized hover thrust `T_hover = k * u_hover^2 + (1 - k) * u_hover` (`MPC_THR_HOVER`).
+    pub fn hover_thrust_norm(&self) -> f64 {
+        crate::thrust_mapper::motor_cmd_to_px4_thrust(self.hover_motor_cmd(), self.thr_mdl_fac)
+    }
+
+    /// Unified analytical hover calibration (supports custom airframes & battery sag compensation).
+    pub fn hover_calibration(&self, voltage_opt: Option<f64>) -> HoverCalibration {
+        let mapper = ThrustMapper::new(self.make_thrust_mapper_config());
+        let v = voltage_opt.unwrap_or(if self.battery.enabled {
+            self.battery.nominal_voltage
+        } else {
+            0.0
+        });
+        mapper.hover_calibration(v)
+    }
+
     pub fn make_thrust_mapper_config(&self) -> ThrustMapperConfig {
         let nom_v = if self.battery.enabled { self.battery.nominal_voltage } else { 0.0 };
-        ThrustMapperConfig::from_motor_params(
+        ThrustMapperConfig::from_motor_params_full(
             self.mass,
+            self.rotors.len(),
             self.motor_constant,
             self.idle_rot_velocity,
             self.max_rot_velocity,
+            self.thr_mdl_fac,
             self.gains.mc_rollrate_max_deg,
             self.gains.mc_pitchrate_max_deg,
             self.gains.mc_yawrate_max_deg,
             nom_v,
+            GRAVITY,
         )
     }
 
@@ -187,6 +213,7 @@ impl AirframeSpec {
                 RotorSpec { pos_frd: [0.174, -0.174, -0.06], spin_dir: -1.0, ca_km: -0.05 },
                 RotorSpec { pos_frd: [-0.174, 0.174, -0.06], spin_dir: -1.0, ca_km: -0.05 },
             ],
+            thr_mdl_fac: DEFAULT_THR_MDL_FAC,
             gains: PX4Gains::default(),
             battery: BatteryConfig {
                 enabled: false,
@@ -241,6 +268,7 @@ impl AirframeSpec {
                 RotorSpec { pos_frd: pts[2], spin_dir: -1.0, ca_km: -0.05 },
                 RotorSpec { pos_frd: pts[3], spin_dir: -1.0, ca_km: -0.05 },
             ],
+            thr_mdl_fac: DEFAULT_THR_MDL_FAC,
             gains: PX4Gains::default(),
             battery: BatteryConfig {
                 enabled: false,

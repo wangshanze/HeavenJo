@@ -104,6 +104,7 @@ class HeavenJoMavlinkClient:
         self._conn = None
         self._lock = threading.Lock()
         self._telem = TelemetrySnapshot()
+        self._params: dict[str, float] = {}
         self._running = False
         self._rx_thread: Optional[threading.Thread] = None
         self._t0 = time.monotonic()
@@ -194,6 +195,36 @@ class HeavenJoMavlinkClient:
                     self._telem.battery_voltage = float(msg.voltage_battery) / 1000.0
                 if msg.battery_remaining >= 0:
                     self._telem.battery_remaining_pct = float(msg.battery_remaining)
+            elif mtype == "PARAM_VALUE":
+                raw_id = msg.param_id
+                if isinstance(raw_id, bytes):
+                    pname = raw_id.split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
+                else:
+                    pname = str(raw_id).rstrip("\x00").strip()
+                self._params[pname] = float(msg.param_value)
+
+    def query_param(self, name: str, timeout_s: float = 1.5) -> Optional[float]:
+        """Request a PX4 parameter via standard MAVLink `PARAM_REQUEST_READ`."""
+        if self._conn is None:
+            return None
+        with self._lock:
+            self._params.pop(name, None)
+        deadline = time.monotonic() + timeout_s
+        last_tx = 0.0
+        while time.monotonic() < deadline:
+            if time.monotonic() - last_tx >= 0.35:
+                last_tx = time.monotonic()
+                self._conn.mav.param_request_read_send(
+                    self._conn.target_system,
+                    self._conn.target_component,
+                    name.encode("ascii"),
+                    -1,
+                )
+            with self._lock:
+                if name in self._params:
+                    return self._params[name]
+            time.sleep(0.02)
+        return None
 
     def _boot_ms(self) -> int:
         return int((time.monotonic() - self._t0) * 1000.0) & 0xFFFFFFFF
@@ -312,7 +343,12 @@ class HeavenJoMavlinkClient:
         )
 
     def send_ctbr(self, c_mps2: float, wx: float, wy: float, wz: float) -> None:
-        """Send physical CTBR [c (m/s^2), wx, wy, wz (rad/s)] using calibrated ThrustMapper + live battery V."""
+        """Send physical CTBR `[c (m/s^2), wx, wy, wz (rad/s)]`.
+
+        Converts physical specific thrust `c` -> motor command `u` (with optional battery sag
+        compensation) -> PX4 normalized collective thrust `T_norm` via `THR_MDL_FAC`, then
+        transmits `SET_ATTITUDE_TARGET(thrust=T_norm, body_rates=[wx, wy, wz])`.
+        """
         v_bat = self.get_telemetry().battery_voltage
         thrust_body_z, r_cmd, p_cmd, y_cmd = self.thrust_mapper.map_ctbr_to_px4(
             c_mps2, wx, wy, wz, voltage=v_bat

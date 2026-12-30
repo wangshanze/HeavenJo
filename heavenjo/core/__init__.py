@@ -35,7 +35,14 @@ from .frames import (
 )
 from .quad_6dof import Quad6DoF, QuadState
 from .soft_px4 import ControlDebug, ControlMode, PX4ControlAllocator, SoftPX4Controller
-from .thrust_mapper import ThrustMapper, ThrustMapperConfig
+from .thrust_mapper import (
+    DEFAULT_THR_MDL_FAC,
+    HoverCalibration,
+    ThrustMapper,
+    ThrustMapperConfig,
+    motor_cmd_to_px4_thrust,
+    px4_thrust_to_motor_cmd,
+)
 
 __all__ = [
     "GRAVITY",
@@ -51,8 +58,12 @@ __all__ = [
     "RotorSpec",
     "SensorNoiseConfig",
     "SoftPX4Controller",
+    "DEFAULT_THR_MDL_FAC",
+    "HoverCalibration",
     "ThrustMapper",
     "ThrustMapperConfig",
+    "motor_cmd_to_px4_thrust",
+    "px4_thrust_to_motor_cmd",
     "body_rate_to_delta_quat",
     "enu_to_ned_vec",
     "euler_to_quat",

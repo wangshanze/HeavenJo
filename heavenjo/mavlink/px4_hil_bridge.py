@@ -24,6 +24,7 @@ import numpy as np
 os.environ.setdefault("MAVLINK20", "1")
 from pymavlink.dialects.v20 import common as mavlink2  # noqa: E402
 
+from heavenjo.core.airframes import AirframeSpec, get_airframe_spec
 from heavenjo.core.frames import GRAVITY, quat_to_rotmat
 from heavenjo.core.quad_6dof import QuadState
 from .protocol import MAV_MODE_FLAG_SAFETY_ARMED
@@ -280,31 +281,56 @@ class PX4HILBridge:
     def launch_wsl2_px4_sitl(
         self,
         px4_dir_wsl: str = "~/PX4-Autopilot",
-        airframe: str = "x500",
+        airframe: str | AirframeSpec = "x500",
         distro: Optional[str] = None,
     ) -> Tuple[bool, str]:
-        """Helper to spawn lightweight headless PX4 SITL (`none` mode, zero Gazebo) inside WSL2.
+        """Helper to spawn lightweight headless PX4 SITL (`none_iris`, zero Gazebo) inside WSL2.
 
-        Automatically routes PX4's TCP 4560 client to Windows localhost (supported natively by WSL2
-        mirrored networking or via `/etc/resolv.conf` nameserver fallback).
+        Automatically exports exact per-airframe `THR_MDL_FAC`, `MPC_THR_HOVER`, and
+        `CA_ROTOR0..3_{PX,PY,KM}` parameters matching `AirframeSpec`.
         """
         if os.name != "nt":
             return False, "WSL2 launcher is only applicable on Windows hosts."
 
-        model = "none_iris" if airframe.lower() == "iris" else "none_iris"
-        bash_cmd = (
-            f"cd {px4_dir_wsl} && "
-            f"if [ -x build/px4_sitl_default/bin/px4 ]; then "
-            f"  PX4_SIM_MODEL={model} PX4_SIM_HOSTNAME=127.0.0.1 "
-            f"  ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS; "
-            f"else "
-            f"  echo 'PX4 SITL binary not found at {px4_dir_wsl}/build/px4_sitl_default/bin/px4'; exit 2; "
-            f"fi"
+        import base64
+
+        spec = get_airframe_spec(airframe) if isinstance(airframe, str) else airframe
+        cal = spec.hover_calibration()
+        thr_mdl_fac = float(np.clip(spec.thr_mdl_fac, 0.0, 1.0))
+        hover_thr = float(np.clip(cal.hover_thrust_norm, 0.15, 0.85))
+        rotor_lines = "\n".join(
+            f"export PX4_PARAM_CA_ROTOR{i}_PX={r.pos_frd[0]:.5f}\n"
+            f"export PX4_PARAM_CA_ROTOR{i}_PY={r.pos_frd[1]:.5f}\n"
+            f"export PX4_PARAM_CA_ROTOR{i}_KM={r.ca_km:.5f}"
+            for i, r in enumerate(spec.rotors)
         )
+        script = (
+            "pkill -9 -x px4 >/dev/null 2>&1 || true\n"
+            "sleep 0.25\n"
+            f"cd {px4_dir_wsl.strip()} || exit 2\n"
+            "if [ ! -x build/px4_sitl_default/bin/px4 ]; then echo 'PX4 binary not built yet'; exit 2; fi\n"
+            "NET_MODE=$(wslinfo --networking-mode 2>/dev/null | tr -d '\\r\\n' || echo nat)\n"
+            "if [ \"$NET_MODE\" = \"mirrored\" ]; then\n"
+            "  SIM_HOST=127.0.0.1\n"
+            "else\n"
+            "  SIM_HOST=$(ip route show default 2>/dev/null | awk '{print $3; exit}')\n"
+            "  [ -z \"$SIM_HOST\" ] && SIM_HOST=127.0.0.1\n"
+            "fi\n"
+            "export PX4_SIM_MODEL=none_iris\n"
+            "export PX4_SIM_HOSTNAME=\"$SIM_HOST\"\n"
+            f"export PX4_PARAM_THR_MDL_FAC={thr_mdl_fac:.4f}\n"
+            f"export PX4_PARAM_MPC_THR_HOVER={hover_thr:.4f}\n"
+            f"export PX4_PARAM_CA_ROTOR_COUNT={spec.num_rotors}\n"
+            f"{rotor_lines}\n"
+            "export PX4_PARAM_COM_SPOOLUP_TIME=0.4\n"
+            "export PX4_PARAM_MPC_TKO_RAMP_T=0.3\n"
+            "exec ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS\n"
+        )
+        b64 = base64.b64encode(script.encode("utf-8")).decode("ascii")
         cmd = ["wsl.exe"]
         if distro:
             cmd.extend(["-d", distro])
-        cmd.extend(["--", "bash", "-lc", bash_cmd])
+        cmd.extend(["--exec", "bash", "-lc", f"echo {b64} | base64 -d | bash"])
 
         try:
             self._wsl_proc = subprocess.Popen(
@@ -314,7 +340,10 @@ class PX4HILBridge:
                 text=True,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            return True, f"Launched WSL2 PX4 SITL ({px4_dir_wsl})"
+            return (
+                True,
+                f"Launched WSL2 PX4 SITL ({spec.name}, THR_MDL_FAC={thr_mdl_fac:.2f}, MPC_THR_HOVER={hover_thr:.4f})",
+            )
         except FileNotFoundError:
             return False, "wsl.exe not found on this Windows machine."
         except Exception as exc:

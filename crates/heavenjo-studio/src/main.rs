@@ -539,6 +539,7 @@ impl HeavenJoApp {
         self.spec = AirframeSpec::from_name(&self.airframe).unwrap_or_else(AirframeSpec::x500);
         self.quad = Quad6DoF::new(self.spec.clone());
         self.ctrl = SoftPX4Controller::new(&self.spec);
+        self.mav_server.set_airframe_params(&self.spec);
         self.quad.reset([1.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
         self.ctrl.reset(0.0);
         self.manual_landing = false;
@@ -665,7 +666,7 @@ impl HeavenJoApp {
         self.sp = match mode {
             ControlMode::Position => [st.pos_ned[0], st.pos_ned[1], st.pos_ned[2].min(-1.5), yaw_deg],
             ControlMode::Velocity => [0.0, 0.0, 0.0, 0.0],
-            ControlMode::Attitude => [self.spec.hover_throttle(), 0.0, 0.0, yaw_deg],
+            ControlMode::Attitude => [self.spec.hover_thrust_norm(), 0.0, 0.0, yaw_deg],
             ControlMode::Ctbr => [GRAVITY, 0.0, 0.0, 0.0],
             _ => [0.0; 4],
         };
@@ -957,6 +958,8 @@ impl HeavenJoApp {
             .arg(&script)
             .arg("--url")
             .arg("udpin:0.0.0.0:14540")
+            .arg("--airframe")
+            .arg(&self.spec.name)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1514,7 +1517,7 @@ impl HeavenJoApp {
                                     g.rt_ratio = 0.0;
                                 }
                             }
-                            match PX4HilBridge::spawn_wsl2_px4_process(&self.wsl_path, 4560, self.spec.hover_throttle()) {
+                            match PX4HilBridge::spawn_wsl2_px4_process(&self.wsl_path, 4560, &self.spec) {
                                 Ok((mut child, msg)) => {
                                     push_log(&self.app_logs, LogLevel::Info, format!("[SITL] {msg}"));
                                     if let Some(stdout) = child.stdout.take() {

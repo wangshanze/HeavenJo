@@ -5,11 +5,17 @@
   2. WSL2 / Linux PX4 SITL (UDP :14540)
   3. Real PX4 Flight Controller (e.g. `--url /dev/ttyTHS1` or `COM3`)
 
+Hover thrust for CTBR is automatically queried from the flight controller via standard
+MAVLink `PARAM_REQUEST_READ("MPC_THR_HOVER")` (supporting X500, Iris, and custom airframes),
+or can be explicitly overridden via `--hover-thrust <float>` or `--airframe <x500|iris>`.
+
 Install dependency:
     pip install pymavlink
 
 Usage:
     python examples/02_mavlink_offboard_demo.py --url udpin:0.0.0.0:14540
+    python examples/02_mavlink_offboard_demo.py --url udpin:0.0.0.0:14540 --airframe iris
+    python examples/02_mavlink_offboard_demo.py --url udpin:0.0.0.0:14540 --hover-thrust 0.4939
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ from __future__ import annotations
 import argparse
 import os
 import time
+from typing import Optional
 
 os.environ.setdefault("MAVLINK20", "1")
 from pymavlink import mavutil
@@ -32,6 +39,12 @@ PX4_MAIN_OFFBOARD = 6
 PX4_SUB_LOITER    = 3
 MAV_MODE_FLAG_CUSTOM_MODE_ENABLED = 1
 MAV_MODE_FLAG_SAFETY_ARMED        = 128
+
+# Analytical fallback normalized hover thrusts at THR_MDL_FAC = 1.0
+AIRFRAME_FALLBACK_HOVER = {
+    "x500": 0.531068,
+    "iris": 0.493852,
+}
 
 
 def send_pos(conn, t0: float, x: float, y: float, z: float, yaw: float = 0.0) -> None:
@@ -78,9 +91,34 @@ def drain_state(conn, state: dict) -> None:
             print(f"[PX4] {msg.text}", flush=True)
 
 
+def query_px4_param(conn, name: str, timeout_s: float = 1.5) -> Optional[float]:
+    """Query a float parameter from PX4 / Virtual PX4 via standard MAVLink PARAM_REQUEST_READ."""
+    deadline = time.monotonic() + timeout_s
+    last_tx = 0.0
+    while time.monotonic() < deadline:
+        if time.monotonic() - last_tx >= 0.4:
+            last_tx = time.monotonic()
+            conn.mav.param_request_read_send(
+                conn.target_system, conn.target_component, name.encode("ascii"), -1
+            )
+        for _ in range(50):
+            msg = conn.recv_match(blocking=False)
+            if msg is None:
+                break
+            if msg.get_type() == "PARAM_VALUE":
+                raw = msg.param_id
+                pid = raw.split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip() if isinstance(raw, bytes) else str(raw).rstrip("\x00").strip()
+                if pid == name:
+                    return float(msg.param_value)
+        time.sleep(0.02)
+    return None
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="HeavenJo pure-pymavlink offboard demo")
     parser.add_argument("--url", default="udpin:0.0.0.0:14540", help="MAVLink endpoint (UDP or serial)")
+    parser.add_argument("--airframe", default="x500", help="Fallback airframe preset if MPC_THR_HOVER query unavailable")
+    parser.add_argument("--hover-thrust", type=float, default=None, help="Explicit normalized CTBR hover thrust override [0..1]")
     args = parser.parse_args()
 
     print(f"[pymavlink] Connecting to {args.url} ...", flush=True)
@@ -89,6 +127,20 @@ def main() -> None:
     if hb is None:
         raise SystemExit("Timed out waiting for PX4 heartbeat on " + args.url)
     print(f"[pymavlink] Connected to sys={conn.target_system} comp={conn.target_component}", flush=True)
+
+    # Resolve calibrated normalized hover thrust for CTBR
+    if args.hover_thrust is not None:
+        hover_thrust = max(0.1, min(0.9, float(args.hover_thrust)))
+        hover_src = "CLI --hover-thrust"
+    else:
+        queried = query_px4_param(conn, "MPC_THR_HOVER", timeout_s=1.5)
+        if queried is not None and 0.1 < queried < 0.9:
+            hover_thrust = queried
+            hover_src = "MAVLink MPC_THR_HOVER"
+        else:
+            hover_thrust = AIRFRAME_FALLBACK_HOVER.get(args.airframe.lower().strip(), 0.531068)
+            hover_src = f"preset({args.airframe})"
+    print(f"[pymavlink] Calibrated CTBR hover thrust = {hover_thrust:.4f} (source: {hover_src})", flush=True)
 
     t0 = time.monotonic()
     state = {"armed": bool(int(hb.base_mode) & MAV_MODE_FLAG_SAFETY_ARMED), "pos": (0.0, 0.0, 0.0)}
@@ -156,10 +208,10 @@ def main() -> None:
         drain_state(conn, state)
         time.sleep(0.025)
 
-    # 5. Brief CTBR (PX4 THR_MDL_FAC=1.0 linear thrust 0.53 -> sqrt(0.53)=0.728 hover + gentle roll rate)
-    print("[pymavlink] Testing CTBR (thrust=0.53, roll_rate=+0.15 rad/s) ...", flush=True)
+    # 5. Brief CTBR using auto-calibrated hover thrust + gentle roll rate
+    print(f"[pymavlink] Testing CTBR (thrust={hover_thrust:.4f}, roll_rate=+0.15 rad/s) ...", flush=True)
     for _ in range(25):
-        send_ctbr(conn, t0, 0.53, 0.15, 0.0, 0.0)
+        send_ctbr(conn, t0, hover_thrust, 0.15, 0.0, 0.0)
         drain_state(conn, state)
         time.sleep(0.025)
 

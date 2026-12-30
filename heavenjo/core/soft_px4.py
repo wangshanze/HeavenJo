@@ -243,7 +243,7 @@ class SoftPX4Controller:
         f_sp = acc_sp - np.array([0.0, 0.0, GRAVITY], dtype=np.float64)
 
         # Enforce minimum upward thrust (f_sp[2] must stay strictly negative)
-        c_min_z = self.thrust_mapper.throttle_to_specific_thrust(g.mpc_thr_min, voltage=voltage)
+        c_min_z = self.thrust_mapper.px4_thrust_to_specific_thrust(g.mpc_thr_min, voltage=voltage)
         c_max = self.spec.max_specific_thrust * 0.98
         f_z = float(np.clip(f_sp[2], -c_max, -max(c_min_z, 0.5)))
 
@@ -275,7 +275,7 @@ class SoftPX4Controller:
         body_z = -f_sp / max(c_des, 1e-6)
         quat_sp = self._bodyz_to_attitude(body_z, yaw_sp)
 
-        thrust_norm = self.thrust_mapper.specific_thrust_to_throttle(c_des, voltage=voltage)
+        thrust_norm = self.thrust_mapper.specific_thrust_to_px4_thrust(c_des, voltage=voltage)
         thrust_norm = float(np.clip(thrust_norm, g.mpc_thr_min, g.mpc_thr_max))
         return quat_sp, thrust_norm, acc_sp
 
@@ -403,6 +403,14 @@ class SoftPX4Controller:
 
         return np.clip(torque, -1.0, 1.0)
 
+    def allocate_to_motor_commands(self, torque_norm: np.ndarray, thrust_norm: float) -> np.ndarray:
+        """Allocate normalized torque & thrust `T_norm` in [0, 1], then apply PX4 `THR_MDL_FAC` inverse ONCE."""
+        rotor_thrusts = self.allocator.allocate(torque_norm, thrust_norm)
+        return np.array(
+            [self.thrust_mapper.px4_thrust_to_motor_cmd(float(t)) for t in rotor_thrusts],
+            dtype=np.float64,
+        )
+
     # -------------------------------------------------------------------------
     # Unified Step Dispatcher
     # -------------------------------------------------------------------------
@@ -483,6 +491,6 @@ class SoftPX4Controller:
         else:
             raise ValueError(f"Unsupported ControlMode: {mode}")
 
-        u = self.allocator.allocate(torque_norm, thrust_norm)
+        u = self.allocate_to_motor_commands(torque_norm, thrust_norm)
         self.last_debug = ControlDebug(vel_sp, acc_sp, quat_sp, rate_sp, torque_norm, thrust_norm, u)
         return u

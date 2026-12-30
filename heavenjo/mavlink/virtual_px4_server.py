@@ -24,9 +24,11 @@ import numpy as np
 os.environ.setdefault("MAVLINK20", "1")
 from pymavlink.dialects.v20 import common as mavlink2  # noqa: E402
 
+from heavenjo.core.airframes import AirframeSpec, make_x500_spec
 from heavenjo.core.frames import normalize_quat, quat_to_euler
 from heavenjo.core.quad_6dof import QuadState
 from heavenjo.core.soft_px4 import ControlMode
+from heavenjo.core.thrust_mapper import DEFAULT_THR_MDL_FAC
 from .protocol import (
     ATT_MASK_IGNORE_ATTITUDE,
     MAV_MODE_FLAG_CUSTOM_MODE_ENABLED,
@@ -91,6 +93,13 @@ class VirtualPX4Server:
         self._last_sys_wall: float = 0.0
         self.odom_hz: float = 50.0
         self.rx_packet_count: int = 0
+        self.mpc_thr_hover: float = make_x500_spec().hover_thrust_norm
+        self.thr_mdl_fac: float = DEFAULT_THR_MDL_FAC
+
+    def set_airframe_params(self, spec: AirframeSpec) -> None:
+        """Sync calibrated PX4 hover thrust and THR_MDL_FAC for PARAM_REQUEST_READ queries."""
+        self.mpc_thr_hover = float(spec.hover_thrust_norm)
+        self.thr_mdl_fac = float(spec.thr_mdl_fac)
 
     @property
     def is_running(self) -> bool:
@@ -140,7 +149,10 @@ class VirtualPX4Server:
                     data, addr = self._sock.recvfrom(4096)
                 except BlockingIOError:
                     break
-                except OSError:
+                except OSError as exc:
+                    # Ignore Windows UDP WSAECONNRESET (10054) ICMP port-unreachable errors
+                    if getattr(exc, "winerror", None) == 10054:
+                        continue
                     break
                 # Track live client return endpoint
                 self.client_addr = addr
@@ -203,7 +215,24 @@ class VirtualPX4Server:
     def _handle_message(self, msg, state: QuadState, now: float) -> None:
         mtype = msg.get_type()
 
-        if mtype == "COMMAND_LONG":
+        if mtype == "PARAM_REQUEST_READ":
+            raw_id = msg.param_id
+            if isinstance(raw_id, bytes):
+                pname = raw_id.split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
+            else:
+                pname = str(raw_id).rstrip("\x00").strip()
+            if pname == "MPC_THR_HOVER":
+                pv = self._mav.param_value_encode(
+                    b"MPC_THR_HOVER", float(self.mpc_thr_hover), mavlink2.MAV_PARAM_TYPE_REAL32, 2, 0
+                )
+                self._send_msg(pv)
+            elif pname == "THR_MDL_FAC":
+                pv = self._mav.param_value_encode(
+                    b"THR_MDL_FAC", float(self.thr_mdl_fac), mavlink2.MAV_PARAM_TYPE_REAL32, 2, 1
+                )
+                self._send_msg(pv)
+
+        elif mtype == "COMMAND_LONG":
             cmd = int(msg.command)
             if cmd == mavlink2.MAV_CMD_COMPONENT_ARM_DISARM:
                 arm_req = float(msg.param1) > 0.5

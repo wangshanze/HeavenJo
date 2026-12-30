@@ -20,7 +20,13 @@ import numpy as np
 import yaml
 
 from .frames import GRAVITY
-from .thrust_mapper import ThrustMapperConfig
+from .thrust_mapper import (
+    DEFAULT_THR_MDL_FAC,
+    HoverCalibration,
+    ThrustMapper,
+    ThrustMapperConfig,
+    motor_cmd_to_px4_thrust,
+)
 
 
 @dataclass
@@ -148,6 +154,7 @@ class AirframeSpec:
 
     # Rotor layout in PX4 FRD
     rotors: List[RotorSpec] = field(default_factory=list)
+    thr_mdl_fac: float = DEFAULT_THR_MDL_FAC
 
     # Controller, battery, noise, and calibration metadata
     gains: PX4Gains = field(default_factory=PX4Gains)
@@ -178,9 +185,23 @@ class AirframeSpec:
         return math.sqrt(max(t_hover / self.motor_constant, 0.0))
 
     @property
-    def hover_throttle(self) -> float:
+    def hover_motor_cmd(self) -> float:
         span = max(self.max_rot_velocity - self.idle_rot_velocity, 1e-6)
         return float(np.clip((self.hover_rot_velocity - self.idle_rot_velocity) / span, 0.05, 0.95))
+
+    @property
+    def hover_throttle(self) -> float:
+        return self.hover_motor_cmd
+
+    @property
+    def hover_thrust_norm(self) -> float:
+        return motor_cmd_to_px4_thrust(self.hover_motor_cmd, self.thr_mdl_fac)
+
+    def hover_calibration(self, voltage: Optional[float] = None) -> HoverCalibration:
+        """Compute full analytical hover calibration (works for built-in and custom airframes)."""
+        mapper = ThrustMapper(self.make_thrust_mapper_config())
+        v = (self.battery.nominal_voltage if self.battery.enabled else 0.0) if voltage is None else float(voltage)
+        return mapper.hover_calibration(voltage=v)
 
     def make_thrust_mapper_config(self) -> ThrustMapperConfig:
         """Build analytically matched ThrustMapperConfig for this airframe."""
@@ -191,6 +212,7 @@ class AirframeSpec:
             idle_rot_velocity=self.idle_rot_velocity,
             max_rot_velocity=self.max_rot_velocity,
             num_rotors=self.num_rotors,
+            thr_mdl_fac=self.thr_mdl_fac,
             max_roll_rate_deg=self.gains.mc_rollrate_max_deg,
             max_pitch_rate_deg=self.gains.mc_pitchrate_max_deg,
             max_yaw_rate_deg=self.gains.mc_yawrate_max_deg,

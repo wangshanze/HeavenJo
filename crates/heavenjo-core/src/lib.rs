@@ -13,7 +13,10 @@ pub use frames::{Quat, Vec3, GRAVITY};
 pub use mavlink::{FlightFsm, PX4HilBridge, VirtualPX4Server};
 pub use quad_6dof::{Quad6DoF, QuadState};
 pub use soft_px4::{ControlMode, PX4ControlAllocator, SoftPX4Controller};
-pub use thrust_mapper::{ThrustCurveMode, ThrustMapper, ThrustMapperConfig};
+pub use thrust_mapper::{
+    motor_cmd_to_px4_thrust, px4_thrust_to_motor_cmd, HoverCalibration, ThrustCurveMode,
+    ThrustMapper, ThrustMapperConfig, DEFAULT_THR_MDL_FAC,
+};
 pub use vec_env::BatchQuadSim;
 
 #[cfg(test)]
@@ -47,6 +50,24 @@ mod tests {
             }
             let pos_err = frames::v3_norm(frames::v3_sub(quad.state.pos_ned, [2.0, -1.0, -2.0]));
             assert!(pos_err < 0.05, "{name} takeoff waypoint error too large: {pos_err}");
+
+            // 3. Unified CTBR vs CTBR_NORM vs ATTITUDE vs MOTOR exact hover equivalence (10.0s!)
+            let cal = spec.hover_calibration(None);
+            for (label, mode, act) in [
+                ("CTBR", ControlMode::Ctbr, [GRAVITY, 0.0, 0.0, 0.0, 0.0]),
+                ("CTBR_NORM", ControlMode::CtbrNorm, [cal.hover_thrust_norm, 0.0, 0.0, 0.0, 0.0]),
+                ("ATTITUDE", ControlMode::Attitude, [cal.hover_thrust_norm, 0.0, 0.0, 0.0, f64::NAN]),
+                ("MOTOR", ControlMode::Motor, [cal.hover_motor_cmd, cal.hover_motor_cmd, cal.hover_motor_cmd, cal.hover_motor_cmd, 0.0]),
+            ] {
+                quad.reset([0.0, 0.0, -1.5], [0.0; 3], [1.0, 0.0, 0.0, 0.0], true, true);
+                ctrl.reset(0.0);
+                for _ in 0..2500 {
+                    let u = ctrl.compute_motor_commands(&quad.state, act, mode, 0.004);
+                    quad.step(u, 0.004);
+                }
+                let z_drift = (quad.state.pos_ned[2] - (-1.5)).abs();
+                assert!(z_drift < 1e-5, "{name} {label} 10s hover drift too large: {z_drift}");
+            }
         }
     }
 

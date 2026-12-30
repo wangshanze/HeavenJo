@@ -807,7 +807,7 @@ class HeavenJoMainWindow(QMainWindow):
                 (t("sp_yawrate"), -120.0, 120.0, 5.0, 0.0),
             ],
             "attitude": [
-                (t("sp_thrust"), 0.0, 1.0, 0.02, float(self.spec.hover_throttle)),
+                (t("sp_thrust"), 0.0, 1.0, 0.02, float(self.spec.hover_thrust_norm)),
                 (t("sp_roll"), -45.0, 45.0, 2.0, 0.0),
                 (t("sp_pitch"), -45.0, 45.0, 2.0, 0.0),
                 (t("sp_yaw"), -180.0, 180.0, 5.0, float(math.degrees(st.euler_rpy[2]))),

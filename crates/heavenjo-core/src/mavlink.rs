@@ -1,11 +1,12 @@
 //! Pure-Rust MAVLink v2 wire codec + Virtual PX4 UDP Server (:14540) + WSL2 PX4 SITL Lockstep Bridge (TCP :4560).
 //! Zero heavyweight codegen crates — compiles in <0.2s and is 100% wire-compatible with pymavlink & PX4-Autopilot.
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream, UdpSocket};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(windows)]
@@ -18,15 +19,21 @@ fn wsl_command() -> Command {
     c
 }
 
+use crate::airframes::AirframeSpec;
 use crate::frames::{mat3_t_mul_v3, normalize_quat, quat_to_rotmat};
 use crate::quad_6dof::QuadState;
 use crate::soft_px4::ControlMode;
+use crate::thrust_mapper::DEFAULT_THR_MDL_FAC;
 
 // MAVLink v2 Message IDs & exact CRC_EXTRA bytes
 const MSG_HEARTBEAT: u32 = 0;
 const CRC_HEARTBEAT: u8 = 50;
 const MSG_SYS_STATUS: u32 = 1;
 const CRC_SYS_STATUS: u8 = 124;
+const MSG_PARAM_REQUEST_READ: u32 = 20;
+const CRC_PARAM_REQUEST_READ: u8 = 214;
+const MSG_PARAM_VALUE: u32 = 22;
+const CRC_PARAM_VALUE: u8 = 220;
 const MSG_ATTITUDE_QUATERNION: u32 = 31;
 const CRC_ATTITUDE_QUATERNION: u8 = 246;
 const MSG_LOCAL_POSITION_NED: u32 = 32;
@@ -94,6 +101,8 @@ fn crc_extra_for(msg_id: u32) -> Option<u8> {
     match msg_id {
         MSG_HEARTBEAT => Some(CRC_HEARTBEAT),
         MSG_SYS_STATUS => Some(CRC_SYS_STATUS),
+        MSG_PARAM_REQUEST_READ => Some(CRC_PARAM_REQUEST_READ),
+        MSG_PARAM_VALUE => Some(CRC_PARAM_VALUE),
         MSG_ATTITUDE_QUATERNION => Some(CRC_ATTITUDE_QUATERNION),
         MSG_LOCAL_POSITION_NED => Some(CRC_LOCAL_POSITION_NED),
         MSG_COMMAND_LONG => Some(CRC_COMMAND_LONG),
@@ -265,6 +274,8 @@ pub struct VirtualPX4Server {
     pub takeoff_target_ned: [f64; 3],
     pub offboard_mode: ControlMode,
     pub offboard_action: [f64; 5],
+    pub mpc_thr_hover: f64,
+    pub thr_mdl_fac: f64,
     pub rx_packets: u64,
     pub last_rx: Option<Instant>,
     sock: Option<UdpSocket>,
@@ -291,6 +302,8 @@ impl VirtualPX4Server {
             takeoff_target_ned: [1.0, 0.0, -1.5],
             offboard_mode: ControlMode::Position,
             offboard_action: [1.0, 0.0, -1.5, 0.0, 0.0],
+            mpc_thr_hover: AirframeSpec::x500().hover_thrust_norm(),
+            thr_mdl_fac: DEFAULT_THR_MDL_FAC,
             rx_packets: 0,
             last_rx: None,
             sock: None,
@@ -301,6 +314,11 @@ impl VirtualPX4Server {
             last_odom: now - Duration::from_secs(1),
             odom_period: Duration::from_millis(20),
         }
+    }
+
+    pub fn set_airframe_params(&mut self, spec: &AirframeSpec) {
+        self.mpc_thr_hover = spec.hover_thrust_norm();
+        self.thr_mdl_fac = spec.thr_mdl_fac;
     }
 
     pub fn is_running(&self) -> bool {
@@ -449,9 +467,38 @@ impl VirtualPX4Server {
         }
     }
 
+    fn send_param_value(&mut self, name: &str, value: f32, index: u16, count: u16) {
+        let mut p = [0u8; 25];
+        p[0..4].copy_from_slice(&value.to_le_bytes());
+        p[4..6].copy_from_slice(&count.to_le_bytes());
+        p[6..8].copy_from_slice(&index.to_le_bytes());
+        let nb = name.as_bytes();
+        let copy_len = nb.len().min(16);
+        p[8..(8 + copy_len)].copy_from_slice(&nb[..copy_len]);
+        p[24] = 9; // MAV_PARAM_TYPE_REAL32
+        self.send_msg(MSG_PARAM_VALUE, &p);
+    }
+
     fn handle_frame(&mut self, frame: &MavFrame, state: &QuadState, now: Instant) {
         let b = &frame.payload;
         match frame.msg_id {
+            MSG_PARAM_REQUEST_READ => {
+                if b.len() >= 5 {
+                    let end_slice = b.len().min(20);
+                    let raw_id = &b[4..end_slice];
+                    let end = raw_id.iter().position(|&c| c == 0).unwrap_or(raw_id.len());
+                    let name = std::str::from_utf8(&raw_id[..end]).unwrap_or("").trim();
+                    match name {
+                        "MPC_THR_HOVER" => {
+                            self.send_param_value("MPC_THR_HOVER", self.mpc_thr_hover as f32, 0, 2);
+                        }
+                        "THR_MDL_FAC" => {
+                            self.send_param_value("THR_MDL_FAC", self.thr_mdl_fac as f32, 1, 2);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             MSG_COMMAND_LONG => {
                 let p1 = rd_f32(b, 0);
                 let p2 = rd_f32(b, 4);
@@ -663,6 +710,7 @@ pub struct PX4HilBridge {
     listener: Option<TcpListener>,
     stream: Option<TcpStream>,
     wsl_child: Option<Child>,
+    wsl_logs: Arc<Mutex<Vec<String>>>,
     parser: MavlinkParser,
     seq: u8,
     lockstep_time_us: u64,
@@ -682,6 +730,7 @@ impl PX4HilBridge {
             listener: None,
             stream: None,
             wsl_child: None,
+            wsl_logs: Arc::new(Mutex::new(Vec::new())),
             parser: MavlinkParser::default(),
             seq: 0,
             lockstep_time_us: 0,
@@ -723,8 +772,14 @@ impl PX4HilBridge {
         self.stream = None;
         self.listener = None;
         self.peer_label = "Disconnected".to_string();
-        if let Some(mut c) = self.wsl_child.take() {
-            let _ = c.kill();
+        Self::kill_wsl2_px4_process(&mut self.wsl_child);
+    }
+
+    pub fn drain_wsl_logs(&self) -> Vec<String> {
+        if let Ok(mut g) = self.wsl_logs.lock() {
+            std::mem::take(&mut *g)
+        } else {
+            Vec::new()
         }
     }
 
@@ -947,9 +1002,20 @@ impl PX4HilBridge {
     }
 
     /// Spawn WSL2 PX4 SITL fully asynchronously via quote-proof Base64 bash script (ZERO wsl.exe quoting bugs!).
-    pub fn spawn_wsl2_px4_process(px4_dir_wsl: &str, tcp_port: u16, hover_throttle: f64) -> Result<(Child, String), String> {
-        let hover_sq = (hover_throttle * hover_throttle).clamp(0.25, 0.80);
+    pub fn spawn_wsl2_px4_process(px4_dir_wsl: &str, tcp_port: u16, spec: &AirframeSpec) -> Result<(Child, String), String> {
+        let cal = spec.hover_calibration(None);
+        let thr_mdl_fac = spec.thr_mdl_fac.clamp(0.0, 1.0);
+        let hover_thr = cal.hover_thrust_norm.clamp(0.15, 0.85);
         let dir = px4_dir_wsl.trim();
+        let mut rotor_env = String::new();
+        for (i, r) in spec.rotors.iter().enumerate() {
+            rotor_env.push_str(&format!(
+                "export PX4_PARAM_CA_ROTOR{i}_PX={:.5}\n\
+                 export PX4_PARAM_CA_ROTOR{i}_PY={:.5}\n\
+                 export PX4_PARAM_CA_ROTOR{i}_KM={:.5}\n",
+                r.pos_frd[0], r.pos_frd[1], r.ca_km
+            ));
+        }
         let script = format!(
             "pkill -9 -x px4 >/dev/null 2>&1 || true\n\
              sleep 0.25\n\
@@ -962,14 +1028,18 @@ impl PX4HilBridge {
                SIM_HOST=$(ip route show default 2>/dev/null | awk '{{print $3; exit}}')\n\
                [ -z \"$SIM_HOST\" ] && SIM_HOST=127.0.0.1\n\
              fi\n\
-             echo \"[HeavenJo] Starting PX4 SITL (MODE=$NET_MODE SIM_HOST=$SIM_HOST HOVER={hover_sq:.3})\"\n\
+             echo \"[HeavenJo] Starting PX4 SITL ({airframe}: MODE=$NET_MODE SIM_HOST=$SIM_HOST THR_MDL_FAC={thr_mdl_fac:.2} MPC_THR_HOVER={hover_thr:.4})\"\n\
              export PX4_SIM_MODEL=none_iris\n\
              export PX4_SIM_HOSTNAME=\"$SIM_HOST\"\n\
-             export PX4_PARAM_THR_MDL_FAC=1.0\n\
-             export PX4_PARAM_MPC_THR_HOVER={hover_sq:.3}\n\
+             export PX4_PARAM_THR_MDL_FAC={thr_mdl_fac:.4}\n\
+             export PX4_PARAM_MPC_THR_HOVER={hover_thr:.4}\n\
+             export PX4_PARAM_CA_ROTOR_COUNT={n_rot}\n\
+             {rotor_env}\
              export PX4_PARAM_COM_SPOOLUP_TIME=0.4\n\
              export PX4_PARAM_MPC_TKO_RAMP_T=0.3\n\
-             exec ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS\n"
+             exec ./build/px4_sitl_default/bin/px4 -d build/px4_sitl_default/etc -s etc/init.d-posix/rcS\n",
+            airframe = spec.name,
+            n_rot = spec.rotors.len(),
         );
         let cmd_arg = wsl_run_script_arg(&script);
         match wsl_command()
@@ -981,7 +1051,10 @@ impl PX4HilBridge {
         {
             Ok(child) => Ok((
                 child,
-                format!("WSL2 PX4 SITL launched (THR_MDL_FAC=1.0, HOVER={hover_sq:.3} -> :{tcp_port})"),
+                format!(
+                    "WSL2 PX4 SITL launched ({}, THR_MDL_FAC={thr_mdl_fac:.2}, MPC_THR_HOVER={hover_thr:.4} -> :{tcp_port})",
+                    spec.name
+                ),
             )),
             Err(e) => Err(format!("Failed to launch wsl.exe: {e}")),
         }
@@ -999,10 +1072,33 @@ impl PX4HilBridge {
             .spawn();
     }
 
-    pub fn launch_wsl2_px4_sitl(&mut self, px4_dir_wsl: &str, hover_throttle: f64) -> Result<String, String> {
+    pub fn launch_wsl2_px4_sitl(&mut self, px4_dir_wsl: &str, spec: &AirframeSpec) -> Result<String, String> {
         self.stop_wsl_process();
-        match Self::spawn_wsl2_px4_process(px4_dir_wsl, self.tcp_port, hover_throttle) {
-            Ok((child, msg)) => {
+        if let Ok(mut g) = self.wsl_logs.lock() {
+            g.clear();
+        }
+        match Self::spawn_wsl2_px4_process(px4_dir_wsl, self.tcp_port, spec) {
+            Ok((mut child, msg)) => {
+                if let Some(stdout) = child.stdout.take() {
+                    let logs = Arc::clone(&self.wsl_logs);
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                            if let Ok(mut g) = logs.lock() {
+                                g.push(line);
+                            }
+                        }
+                    });
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    let logs = Arc::clone(&self.wsl_logs);
+                    std::thread::spawn(move || {
+                        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                            if let Ok(mut g) = logs.lock() {
+                                g.push(format!("[stderr] {line}"));
+                            }
+                        }
+                    });
+                }
                 self.wsl_child = Some(child);
                 Ok(msg)
             }
@@ -1032,12 +1128,23 @@ mod tests {
         srv.server_port = s_port;
         srv.start().unwrap();
 
-        let spec = AirframeSpec::x500();
-        let mut quad = Quad6DoF::new(spec);
+        let spec = AirframeSpec::iris();
+        srv.set_airframe_params(&spec);
+        let mut quad = Quad6DoF::new(spec.clone());
         quad.reset([1.0, 0.0, -1.5], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, false);
 
-        // Send ARM (COMMAND_LONG 400, param1=1.0)
+        // Send PARAM_REQUEST_READ for MPC_THR_HOVER
         let mut seq = 0u8;
+        let mut prr_p = [0u8; 20];
+        prr_p[0..2].copy_from_slice(&(-1i16).to_le_bytes());
+        prr_p[2] = 1;
+        prr_p[3] = 1;
+        let pname = b"MPC_THR_HOVER";
+        prr_p[4..(4 + pname.len())].copy_from_slice(pname);
+        let prr_pkt = pack_mavlink_v2(&mut seq, 255, 0, MSG_PARAM_REQUEST_READ, &prr_p);
+        c_sock.send_to(&prr_pkt, ("127.0.0.1", s_port)).unwrap();
+
+        // Send ARM (COMMAND_LONG 400, param1=1.0)
         let mut arm_p = [0u8; 33];
         arm_p[0..4].copy_from_slice(&1.0_f32.to_le_bytes());
         arm_p[28..30].copy_from_slice(&400u16.to_le_bytes());
@@ -1066,19 +1173,25 @@ mod tests {
         assert_eq!(mode, ControlMode::Position);
         assert!((act[0] - 3.5).abs() < 1e-4 && (act[1] + 1.0).abs() < 1e-4 && (act[2] + 2.0).abs() < 1e-4);
         assert!(srv.client_connected());
-        assert_eq!(srv.rx_packets, 3);
+        assert_eq!(srv.rx_packets, 4);
 
-        // Verify client received ACK + HEARTBEAT + ODOMETRY frames back
+        // Verify client received PARAM_VALUE + ACK + HEARTBEAT + ODOMETRY frames back
         let mut buf = [0u8; 2048];
         let mut parser = MavlinkParser::default();
         let mut got_ids = Vec::new();
-        for _ in 0..8 {
+        let mut got_hover = None;
+        for _ in 0..10 {
             if let Ok((n, _)) = c_sock.recv_from(&mut buf) {
                 for f in parser.feed(&buf[..n]) {
+                    if f.msg_id == MSG_PARAM_VALUE {
+                        got_hover = Some(rd_f32(&f.payload, 0) as f64);
+                    }
                     got_ids.push(f.msg_id);
                 }
             }
         }
+        assert!(got_ids.contains(&MSG_PARAM_VALUE));
+        assert!((got_hover.unwrap() - spec.hover_thrust_norm()).abs() < 1e-4);
         assert!(got_ids.contains(&MSG_COMMAND_ACK));
         assert!(got_ids.contains(&MSG_HEARTBEAT));
         assert!(got_ids.contains(&MSG_ODOMETRY));

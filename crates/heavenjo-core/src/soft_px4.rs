@@ -232,7 +232,10 @@ impl SoftPX4Controller {
         ];
         let mut f_sp = [acc_sp[0], acc_sp[1], acc_sp[2] - GRAVITY];
 
-        let c_min_z = self.thrust_mapper.throttle_to_specific_thrust(g.mpc_thr_min, voltage).max(0.5);
+        let c_min_z = self
+            .thrust_mapper
+            .px4_thrust_to_specific_thrust(g.mpc_thr_min, voltage)
+            .max(0.5);
         let c_max = self.max_specific_thrust * 0.98;
         let f_z = f_sp[2].clamp(-c_max, -c_min_z);
         let sat_z = (f_sp[2] - f_z).abs() > 1e-9;
@@ -260,8 +263,11 @@ impl SoftPX4Controller {
         let inv_c = 1.0 / c_des.max(1e-6);
         let body_z = [-f_sp[0] * inv_c, -f_sp[1] * inv_c, -f_sp[2] * inv_c];
         let q_sp = bodyz_to_attitude(body_z, yaw_sp);
-        let thr = self.thrust_mapper.specific_thrust_to_throttle(c_des, voltage).clamp(g.mpc_thr_min, g.mpc_thr_max);
-        (q_sp, thr)
+        let thr_norm = self
+            .thrust_mapper
+            .specific_thrust_to_px4_thrust(c_des, voltage)
+            .clamp(g.mpc_thr_min, g.mpc_thr_max);
+        (q_sp, thr_norm)
     }
 
     pub fn attitude_control(&self, quat: Quat, quat_sp: Quat, yaw_rate_ff: f64) -> Vec3 {
@@ -355,6 +361,19 @@ impl SoftPX4Controller {
         torque
     }
 
+    /// Allocate normalized torque + normalized collective thrust `T_norm` in `[0, 1]`
+    /// and apply PX4's `FunctionMotors` (`THR_MDL_FAC`) thrust-to-motor inverse ONCE per rotor.
+    #[inline]
+    pub fn allocate_to_motor_commands(&self, torque_norm: Vec3, thrust_norm: f64) -> [f64; 4] {
+        let rotor_thrusts = self.allocator.allocate(torque_norm, thrust_norm);
+        [
+            self.thrust_mapper.px4_thrust_to_motor_cmd(rotor_thrusts[0]),
+            self.thrust_mapper.px4_thrust_to_motor_cmd(rotor_thrusts[1]),
+            self.thrust_mapper.px4_thrust_to_motor_cmd(rotor_thrusts[2]),
+            self.thrust_mapper.px4_thrust_to_motor_cmd(rotor_thrusts[3]),
+        ]
+    }
+
     pub fn compute_motor_commands(&mut self, state: &QuadState, action: [f64; 5], mode: ControlMode, dt: f64) -> [f64; 4] {
         match mode {
             ControlMode::Motor => [
@@ -366,15 +385,15 @@ impl SoftPX4Controller {
             ControlMode::Position => {
                 self.yaw_sp = action[3];
                 let v_sp = self.position_control(state.pos_ned, [action[0], action[1], action[2]]);
-                let (q_sp, thr) = self.velocity_control(state.vel_ned, v_sp, self.yaw_sp, dt, state.battery_voltage);
+                let (q_sp, thr_norm) = self.velocity_control(state.vel_ned, v_sp, self.yaw_sp, dt, state.battery_voltage);
                 let r_sp = self.attitude_control(state.quat_frd_to_ned, q_sp, 0.0);
                 let tq = self.rate_control(state.omega_frd, r_sp, dt);
-                self.allocator.allocate(tq, thr)
+                self.allocate_to_motor_commands(tq, thr_norm)
             }
             ControlMode::Velocity => {
                 let yaw_rate = action[3];
                 self.yaw_sp = wrap_pi(self.yaw_sp + yaw_rate * dt);
-                let (q_sp, thr) = self.velocity_control(
+                let (q_sp, thr_norm) = self.velocity_control(
                     state.vel_ned,
                     [action[0], action[1], action[2]],
                     self.yaw_sp,
@@ -383,30 +402,34 @@ impl SoftPX4Controller {
                 );
                 let r_sp = self.attitude_control(state.quat_frd_to_ned, q_sp, yaw_rate);
                 let tq = self.rate_control(state.omega_frd, r_sp, dt);
-                self.allocator.allocate(tq, thr)
+                self.allocate_to_motor_commands(tq, thr_norm)
             }
             ControlMode::Attitude => {
-                let thr = action[0].clamp(0.0, 1.0);
-                // If action[4] is finite & non-zero norm with action[1..5], treat as quat; else Euler [r, p, y]
-                let q_sp = if action[4].is_finite() && (action[1] * action[1] + action[2] * action[2] + action[3] * action[3] + action[4] * action[4] - 1.0).abs() < 0.05 {
+                // `action[0]` is PX4 normalized collective thrust T_norm in [0, 1]
+                let thr_norm = action[0].clamp(0.0, 1.0);
+                // If action[4] is finite & unit-norm with action[1..5], treat as quat; else Euler [r, p, y]
+                let q_sp = if action[4].is_finite()
+                    && (action[1] * action[1] + action[2] * action[2] + action[3] * action[3] + action[4] * action[4] - 1.0).abs() < 0.05
+                {
                     normalize_quat([action[1], action[2], action[3], action[4]])
                 } else {
                     euler_to_quat(action[1], action[2], action[3])
                 };
                 let r_sp = self.attitude_control(state.quat_frd_to_ned, q_sp, 0.0);
                 let tq = self.rate_control(state.omega_frd, r_sp, dt);
-                self.allocator.allocate(tq, thr)
+                self.allocate_to_motor_commands(tq, thr_norm)
             }
             ControlMode::Ctbr => {
-                let m = self.thrust_mapper.map_ctbr_to_px4(action[0], action[1], action[2], action[3], state.battery_voltage);
+                // Physical CTBR: [c_mps2, wx, wy, wz] -> normalized [-T_norm, wx, wy, wz]
+                let m = self
+                    .thrust_mapper
+                    .map_ctbr_to_px4(action[0], action[1], action[2], action[3], state.battery_voltage);
                 let tq = self.rate_control(state.omega_frd, [m[1], m[2], m[3]], dt);
-                self.allocator.allocate(tq, -m[0])
+                self.allocate_to_motor_commands(tq, -m[0])
             }
             ControlMode::CtbrNorm => {
-                // Match PX4 mixer_module with THR_MDL_FAC=1.0:
-                // SET_ATTITUDE_TARGET.thrust is linear collective thrust t in [0,1] -> motor throttle u = sqrt(t).
-                // Thus t = 0.531 gives u = 0.729 (1.0g hover for x500) identically in both MAV SoftPX4 and WSL2 PX4 SITL!
-                let thr = action[0].clamp(0.0, 1.0).sqrt();
+                // PX4 normalized CTBR: [T_norm in 0..1, wx, wy, wz] (identical to SET_ATTITUDE_TARGET)
+                let thr_norm = action[0].clamp(0.0, 1.0);
                 let lim = [
                     self.gains.mc_rollrate_max_deg.to_radians(),
                     self.gains.mc_pitchrate_max_deg.to_radians(),
@@ -418,7 +441,7 @@ impl SoftPX4Controller {
                     action[3].clamp(-lim[2], lim[2]),
                 ];
                 let tq = self.rate_control(state.omega_frd, r_sp, dt);
-                self.allocator.allocate(tq, thr)
+                self.allocate_to_motor_commands(tq, thr_norm)
             }
         }
     }
