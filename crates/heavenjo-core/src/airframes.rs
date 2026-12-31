@@ -77,6 +77,12 @@ pub struct PX4Gains {
     pub mc_yawrate_d: f64,
     pub mc_yr_int_lim: f64,
     pub dgyro_cutoff_hz: f64,
+    #[serde(default = "default_gyro_cutoff")]
+    pub gyro_cutoff_hz: f64,
+}
+
+fn default_gyro_cutoff() -> f64 {
+    40.0
 }
 
 impl Default for PX4Gains {
@@ -116,6 +122,7 @@ impl Default for PX4Gains {
             mc_yawrate_d: 0.0,
             mc_yr_int_lim: 0.30,
             dgyro_cutoff_hz: 30.0,
+            gyro_cutoff_hz: default_gyro_cutoff(),
         }
     }
 }
@@ -136,6 +143,9 @@ pub struct AirframeSpec {
     pub provenance: serde_json::Value,
     pub mass: f64,
     pub inertia_diag: Vec3,
+    /// Symmetric FRD tensor entries [Ixy, Ixz, Iyz] at the mass center, kg m^2.
+    #[serde(default)]
+    pub inertia_offdiag: Vec3,
     pub motor_constant: f64,
     pub moment_constant: f64,
     pub max_rot_velocity: f64,
@@ -296,12 +306,35 @@ impl AirframeSpec {
         keys
     }
 
+    pub fn inertia_tensor(&self) -> [Vec3; 3] {
+        let [x, y, z] = self.inertia_diag;
+        let [xy, xz, yz] = self.inertia_offdiag;
+        [[x, xy, xz], [xy, y, yz], [xz, yz, z]]
+    }
+
+    pub fn inverse_inertia(&self) -> Option<[Vec3; 3]> {
+        use crate::frames::{v3_cross, v3_dot};
+        let [a, b, c] = self.inertia_tensor();
+        let adj = [v3_cross(b, c), v3_cross(c, a), v3_cross(a, b)];
+        let det = v3_dot(a, adj[0]);
+        // Sylvester's criterion for a symmetric positive definite matrix.
+        if !(a[0] > 0. && adj[2][2] > 0. && det > 0. && det.is_finite()) {
+            return None;
+        }
+        let inverse = adj.map(|row| row.map(|v| v / det));
+        inverse
+            .iter()
+            .flatten()
+            .all(|v| v.is_finite())
+            .then_some(inverse)
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         let n = self.rotors.len();
         if !valid_key(&self.name)
             || !matches!(n, 4 | 6 | 8)
             || self.mass <= 0.
-            || self.inertia_diag.iter().any(|v| *v <= 0.)
+            || self.inverse_inertia().is_none()
             || self.motor_constant <= 0.
             || self.moment_constant <= 0.
             || self.time_constant_up <= 0.
@@ -340,6 +373,7 @@ impl AirframeSpec {
         ]
         .iter()
         .any(|v| *v <= 0.)
+            || g.gyro_cutoff_hz < 0.
             || !(0.0..=1.).contains(&g.mc_yaw_weight)
             || !(0.0..90.).contains(&g.mpc_tiltmax_air_deg)
             || g.mpc_thr_min < 0.

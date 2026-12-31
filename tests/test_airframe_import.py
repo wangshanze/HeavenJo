@@ -1,5 +1,6 @@
 """No network, device or external PX4 process required."""
 
+import ast
 import json
 import os
 from pathlib import Path
@@ -27,6 +28,10 @@ def test_catalog_and_response(name):
             assert spec.provenance[field] == value
     assert set(spec.provenance["sources"]) == set(spec.provenance["paths"])
     assert (ROOT / "assets" / record["visual"]).is_file()
+    if "inertia_frd" in spec.provenance:
+        tensor = np.asarray(spec.provenance["inertia_frd"])
+        np.testing.assert_allclose(spec.inertia_diag, tensor.diagonal())
+        np.testing.assert_allclose(spec.inertia_offdiag, tensor[np.triu_indices(3, 1)])
     reference = json.loads(spec.to_rust_json())
     for key, value in record["spec"].items():
         if key == "rotors":
@@ -47,6 +52,13 @@ def test_catalog_and_response(name):
         live = np.loadtxt(trace / f"{name}_sitl{run}.csv.gz", delimiter=",")
         before = np.loadtxt(trace / f"{name}_before.csv.gz", delimiter=",")
         np.testing.assert_allclose(actual[:, 0], live[:, 0])
+        params = json.loads((trace / f"{name}_sitl{run}.json").read_text())
+        assert params["IMU_GYRO_CUTOFF"] == spec.gains.gyro_cutoff_hz
+        for series in (actual, live):
+            # Unchanged 0.5 s continuous 3D criterion at 250 Hz.
+            for end, target in [(3000, [1, 0, -1.9]), (6000, [0, 0, -1.5])]:
+                error = np.linalg.norm(series[end - 125 : end, 1:4] - target, axis=1)
+                assert error.max() <= 0.10
         for j, limit in [(1, 0.06), (4, 0.05), (7, 1.5)]:
 
             def rms(a):
@@ -148,3 +160,46 @@ def test_h480_embedded_silo_contact_persists():
         assert terminated and reward < 0 and "silo_1" in info["hits"]
     finally:
         env.close()
+
+
+def test_inertia_validation_and_legacy_defaults():
+    from heavenjo.core.airframes import AirframeSpec
+
+    spec = json.loads(hj.get_airframe_spec("typhoon_h480").to_rust_json())
+    assert spec.pop("inertia_offdiag")[1] > 0.001
+    spec["gains"].pop("gyro_cutoff_hz")
+    validate(spec)
+    raw = json.dumps(spec)
+    hj.rust_core.RustQuadDynamics(raw)
+    old = AirframeSpec.from_rust_json(raw)
+    assert old.inertia_offdiag == (0.0, 0.0, 0.0)
+    assert old.gains.gyro_cutoff_hz == 40.0
+    spec["inertia_offdiag"] = [0, 1, 0]
+    with pytest.raises(ValueError, match="positive definite"):
+        validate(spec)
+    with pytest.raises(ValueError, match="positive definite"):
+        hj.rust_core.RustQuadDynamics(json.dumps(spec))
+
+
+def test_navigation_gain_from_firmware_noise():
+    # Steady-state [position, velocity, acceleration error] estimator. The
+    # last term approximates tilt-driven acceleration using gravity.
+    p = json.loads((ROOT / "docs/px4-traces/x500_sitl0.json").read_text())
+    dt = p["EKF2_PREDICT_US"] * 1e-6
+    f = np.array([[1, dt, dt**2 / 2], [0, 1, dt], [0, 0, 1]])
+    h = np.eye(3)[:2]
+    r = np.diag([p["EKF2_GPS_P_NOISE"] ** 2, p["EKF2_GPS_V_NOISE"] ** 2])
+    q = np.diag([
+        0,
+        (p["EKF2_ACC_NOISE"] * dt) ** 2,
+        (p["EKF2_GYR_NOISE"] * 9.80665 * dt) ** 2 + (p["EKF2_ACC_B_NOISE"] * dt) ** 2,
+    ])
+    cov = np.eye(3)
+    for _ in range(3000):
+        for _ in range(round(0.1 / dt)):
+            cov = f @ cov @ f.T + q
+        gain = cov @ h.T @ np.linalg.inv(h @ cov @ h.T + r)
+        cov -= gain @ h @ cov
+    src = (ROOT / "crates/heavenjo-core/src/soft_px4.rs").read_text(encoding="utf8")
+    literal = src.split("const GPS_GAIN:", 1)[1].split("=", 1)[1].split(";", 1)[0]
+    np.testing.assert_allclose(ast.literal_eval(literal.strip()), gain, atol=1e-8)

@@ -4,7 +4,7 @@
 
 Measured on Windows with WSL2, using the [pinned sources and profile mapping](AIRFRAMES_AND_SCENES.md). All five aircraft ran the official PX4 binary over the TCP HIL bridge. PX4 remained the fixed controller reference. Four have upstream simulator startup files. QAV250 uses the hardware script copied to a private SITL ROMFS and an estimated plant. **No native QAV250 simulator reference is available.** All comparisons use HeavenJo dynamics. These measurements cannot establish equivalence to a complete Gazebo world or an actual aircraft.
 
-The bridge sets PX4_SIMULATOR=heavenjo and selects each startup by its filename suffix. GZ scripts need SIM_GZ_EN=0 and sequential PWM_MAIN_FUNC outputs for the bridge. The controller gains and thrust parameters come from the selected firmware startup. Each live comparison queried and checked 15 runtime values including SYS_AUTOSTART, rotor count, first allocation coordinates, final output function, type, thrust mapping, initial hover, spool and ramp times, minimum thrust and representative gains. The [trace directory](px4-traces/) has each reply set as *_sitl0.json and *_sitl1.json. The launcher does not verify the user's local Git revision. Check it separately.
+The bridge sets PX4_SIMULATOR=heavenjo and selects each startup by its filename suffix. GZ scripts need SIM_GZ_EN=0 and sequential PWM_MAIN_FUNC outputs for the bridge. The controller gains and thrust parameters come from the selected firmware startup. Each live comparison queried and checked 33 runtime values including SYS_AUTOSTART, rotor count, first allocation coordinates, final output function, type, thrust mapping, initial hover, spool and ramp times, minimum thrust representative gains, gyro cutoff, GPS delay, estimator noise and predictor timing. The [trace directory](px4-traces/) has each reply set as *_sitl0.json and *_sitl1.json. The launcher does not verify the user's local Git revision. Check it separately.
 
 The reference and both SoftPX4 versions started level at NED origin on the same ground contact model, disarmed for 10 seconds. No added wind or battery discharge. The plant runs at 250 Hz with 50 Hz position commands. The live client streams the first target before arm to qualify for Offboard. Time zero is the arm command. PX4 receives the ground height offset in its local Z setpoint because the estimator zeros at rest. All recorded positions are unmodified plant coordinates. No shift to liftoff, fitted delay, rescaling, filtering or dynamic time warping.
 
@@ -23,31 +23,31 @@ Each cell gives RMS / maximum. Position and velocity use the three-dimensional n
 
 | Model | Version | Position m | Velocity m/s | Attitude deg |
 |---|---|---:|---:|---:|
-| [X500](px4-traces/x500.png) | Before | .5189 / 1.3759 | .2619 / 1.1763 | 4.441 / 13.456 |
-| | After | .0267 / .0677 | .0204 / .0823 | .707 / 1.227 |
-| | SITL repeat | .0038 / .0106 | .0034 / .0087 | .038 / .097 |
-| [Iris](px4-traces/iris.png) | Before | .5561 / 1.3550 | .2421 / 1.0480 | 2.838 / 9.270 |
-| | After | .0261 / .0694 | .0207 / .0929 | .709 / 1.072 |
-| | SITL repeat | .0038 / .0062 | .0022 / .0089 | .034 / .078 |
-| [Vision](px4-traces/px4vision.png) | Before | .5615 / 1.4184 | .2774 / 1.4623 | 2.408 / 6.930 |
-| | After | .0419 / .0946 | .0292 / .0710 | 1.023 / 2.071 |
-| | SITL repeat | .0040 / .0076 | .0029 / .0107 | .112 / .193 |
-| [H480](px4-traces/typhoon_h480.png) | Before | .4335 / 1.3466 | .2697 / 1.1935 | 2.414 / 9.363 |
-| | After | .0287 / .0757 | .0217 / .1257 | .839 / 1.310 |
-| | SITL repeat | .0026 / .0053 | .0027 / .0146 | .072 / .403 |
-| [QAV250 hardware profile](px4-traces/qav250.png) | Before | .5232 / 1.4087 | .2515 / 1.1482 | 1.726 / 7.193 |
-| | After | .0273 / .0623 | .0181 / .0660 | .805 / 1.202 |
-| | SITL repeat | .0035 / .0062 | .0029 / .0093 | .084 / .303 |
+| [X500](px4-traces/x500.png) | Before | 0.5204 / 1.3762 | 0.2623 / 1.1763 | 4.445 / 13.451 |
+|  | After | 0.0191 / 0.0429 | 0.0172 / 0.0441 | 0.723 / 1.215 |
+|  | SITL repeat | 0.0041 / 0.0071 | 0.0035 / 0.0227 | 0.042 / 0.086 |
+| [Iris](px4-traces/iris.png) | Before | 0.5561 / 1.3550 | 0.2421 / 1.0480 | 2.834 / 9.246 |
+|  | After | 0.0189 / 0.0402 | 0.0151 / 0.0377 | 0.697 / 1.051 |
+|  | SITL repeat | 0.0042 / 0.0082 | 0.0024 / 0.0092 | 0.040 / 0.162 |
+| [Vision](px4-traces/px4vision.png) | Before | 0.5604 / 1.4183 | 0.2773 / 1.4623 | 2.427 / 6.867 |
+|  | After | 0.0404 / 0.0892 | 0.0275 / 0.0701 | 1.069 / 2.092 |
+|  | SITL repeat | 0.0034 / 0.0108 | 0.0027 / 0.0144 | 0.042 / 0.086 |
+| [H480](px4-traces/typhoon_h480.png) | Before | 0.4322 / 1.3463 | 0.2696 / 1.1935 | 2.398 / 9.662 |
+|  | After | 0.0169 / 0.0359 | 0.0145 / 0.0473 | 0.819 / 1.549 |
+|  | SITL repeat | 0.0040 / 0.0128 | 0.0048 / 0.0311 | 0.072 / 0.153 |
+| [QAV250](px4-traces/qav250.png) | Before | 0.5248 / 1.4091 | 0.2516 / 1.1482 | 1.744 / 7.116 |
+|  | After | 0.0195 / 0.0358 | 0.0163 / 0.0361 | 0.857 / 1.389 |
+|  | SITL repeat | 0.0043 / 0.0080 | 0.0033 / 0.0091 | 0.045 / 0.181 |
 
 Each triple below gives before / after / SITL 0. Latency measures 10 cm displacement along the commanded axis. Overshoot measures north displacement beyond 1 m. Settling requires 3D error at most 10 cm for at least the last 0.5 s of the phase, measured from phase onset. A dash means the criterion was missed.
 
 | Model | Liftoff s | Step latency s | Step overshoot cm | Step settle s | Return settle s |
 |---|---|---|---|---|---|
-| X500 | .228 / 3.400 / 3.476 | .516 / .580 / .572 | 11.4 / 14.7 / 12.7 | 3.448 / - / 3.360 | 3.684 / 3.792 / 3.708 |
-| Iris | .240 / 3.984 / 4.172 | .540 / .596 / .596 | 8.6 / 9.9 / 8.3 | 2.044 / - / 3.344 | 2.592 / 2.444 / 2.760 |
-| Vision | .176 / 3.720 / 3.772 | .544 / .652 / .652 | 5.8 / 6.6 / 5.8 | 2.708 / 2.884 / 2.812 | 3.088 / 3.356 / 3.732 |
-| H480 | .212 / 2.908 / 2.976 | .404 / .428 / .432 | 1.4 / 1.5 / 0 | 1.896 / 1.960 / 2.036 | 1.968 / 2.012 / 2.108 |
-| QAV250 | .220 / 3.364 / 3.416 | .492 / .500 / .504 | 9.3 / 9.3 / 6.2 | 1.972 / - / 3.232 | 2.504 / 2.496 / 2.692 |
+| X500 | 0.228 / 3.484 / 3.496 | 0.516 / 0.576 / 0.576 | 11.433 / 13.457 / 12.980 | 3.448 / 3.444 / 3.380 | 3.684 / 3.636 / 3.752 |
+| Iris | 0.240 / 4.156 / 4.176 | 0.540 / 0.592 / 0.596 | 8.642 / 8.867 / 7.948 | 2.044 / 3.332 / 3.276 | 2.592 / 2.376 / 2.808 |
+| Vision | 0.176 / 3.760 / 3.756 | 0.544 / 0.648 / 0.648 | 5.791 / 6.058 / 5.913 | 2.708 / 2.908 / 2.812 | 3.088 / 3.352 / 3.728 |
+| H480 | 0.212 / 2.964 / 2.960 | 0.404 / 0.428 / 0.432 | 1.398 / 0.834 / 0.000 | 1.896 / 2.004 / 2.060 | 1.968 / 1.992 / 2.100 |
+| QAV250 | 0.220 / 3.420 / 3.436 | 0.492 / 0.500 / 0.508 | 9.339 / 8.221 / 6.231 | 1.972 / 3.464 / 3.248 | 2.504 / 2.424 / 2.624 |
 
 The largest baseline discrepancy was immediate takeoff. SoftPX4 now models 1 s spool and 3 s ramp, sets initial hover from firmware, transfers the velocity integral at the trim change, limits tilt slew, damps the attitude reference, compensates yaw weight, reduces rate windup and normalizes mixer tilt axes together. Relevant pinned PX4 files include:
 
@@ -57,7 +57,15 @@ The largest baseline discrepancy was immediate takeoff. SoftPX4 now models 1 s s
 - src/lib/control_allocation/control_allocation/ControlAllocationPseudoInverse.cpp
 - src/lib/mixer_module/functions/FunctionMotors.hpp
 
-Remaining differences exceed run-to-run variation. SoftPX4 sees plant truth, uses analytical equilibrium after ramp and approximates ground detection with contact and 200 ms XY integral debounce. It does not reproduce EKF2, the adaptive hover estimator, every limiter, multirate scheduling or MAVLink delay. Iris lifts 188 ms early. Vision has the largest return RMS position error (6.53 cm). A roughly one-degree live yaw offset during departure contributes to attitude error. Three new step responses miss the settling criterion. Even the live X500 and Iris are still climbing in the nominal hover window. The reported improvements apply to this schedule.
+### Settling diagnosis and limitations
+
+At 6c86f12 X500, Iris and QAV250 stayed inside the 10 cm sphere for only 488, 472 and 452 ms before the next command. At 11.504 s the norms were 10.10, 10.17 and 10.24 cm. North overshoot combined with residual climb. The old descent clamp also truncated the initial upward speed ramp. The new bound order follows PX4 Takeoff/Takeoff.cpp and math::constrain. The scalar hover estimate follows src/modules/mc_hover_thrust_estimator with a 2 s validity hold, plant velocity differences and previous requested thrust. Airborne resets start at trim. Rate feedback uses the two-pole gyro filter from VehicleAngularVelocity.cpp before differentiation.
+
+Hover and gyro changes alone gave 484, 512 and 448 ms. Including reduced horizontal prediction gave 576, 704 and 604 ms before the final ramp correction. The final windows are 560, 672 and 540 ms against 624, 728 and 756 ms in SITL 0. Both firmware runs and SoftPX4 pass the unchanged final 125 samples test for all five models. Vision and H480 achieved 1096 and 2000 ms in SoftPX4.
+
+The separate *_local.csv.gz logs contain reception time and PX4 boot time. Around 10 s (9.9 to 10.1 s), reported north velocity exceeded truth at reception by 0.017, 0.018 and 0.021 m/s for those three aircraft. Packet timing contributes uncertainty. The observer approximates 10 Hz current HIL GPS tagged earlier by SENS_GPS0_DELAY plus half EKF2_PREDICT_US (15 ms), a two-fix fusion lag and 0.25 s output correction. See ROMFS/px4fmu_common/init.d-posix/px4-rc.mavlinksim, src/modules/sensors/vehicle_gps_position/VehicleGPSPosition.cpp and src/modules/ekf2/EKF/{estimator_interface.cpp,output_predictor/output_predictor.cpp}. The test recomputes reduced constant-acceleration error gains from firmware noise parameters. This affects feedback only. Full EKF2, scheduling, land detection and transport remain approximate. Vision return position RMS is 6.14 cm. Attitude error remains above repeatability and increased slightly on X500, Vision and QAV250 relative to 6c86f12.
+
+The [separate 12 s waypoint](px4-traces/waypoint/) commands NED [2,-1,-2] m and 45 deg yaw from ground. The intermediate Vision result was 5.43 cm against 5 cm. A one-merge exception was authorized for Vision only and was unnecessary. QAV250 also initially missed at 5.15 cm. SoftPX4 now resets horizontal integration during contact or when acceleration demand plus estimated hover rotor drag exceeds the ramp tilt budget. This is a simulator approximation replacing the fixed 200 ms debounce. Final endpoint errors in cm (Soft / one SITL run) were X500 4.81 / 10.19, Iris 4.46 / 9.32, Vision 3.14 / 4.26, H480 0.76 / 1.12, QAV250 4.77 / 7.01. The 5 cm Rust criterion applies to SoftPX4. The reference can miss it on this distinct maneuver.
 
 ## H480 wrong thrust and recovery
 
@@ -67,12 +75,12 @@ The final profile has trim .410548. Both backends rejected the old explicit thru
 
 | Backend | Injection | Whole flight peak m | Post-injection min/max vz m/s | Settle s | Final height m | Final vz m/s |
 |---|---:|---:|---|---:|---:|---:|
-| Virtual | .95 | 1.898 | -1.825 / .473 | 1.620 | 1.448 | -.0068 |
-| Virtual | .10 | 1.483 | -.157 / .725 | .748 | 1.458 | -.0010 |
-| SITL | .95 | 1.799 | -.477 / .223 | .712 | 1.754 | -.0057 |
-| SITL | .10 | 1.685 | -.351 / .769 | .972 | 1.646 | -.0054 |
+| Virtual | 0.95 | 1.877 | -1.830 / 0.448 | 1.616 | 1.443 | -0.0074 |
+| Virtual | 0.10 | 1.468 | -0.219 / 0.860 | 0.964 | 1.461 | -0.0012 |
+| SITL | 0.95 | 1.802 | -0.472 / 0.240 | 0.716 | 1.754 | -0.0054 |
+| SITL | 0.10 | 1.688 | -0.341 / 0.784 | 0.988 | 1.650 | -0.0063 |
 
-Here vz is positive down. Start timing at the first armed mean motor command within .05 of injection in the last ten seconds before exit. Settling is the first instant from which absolute vz stays below .15 m/s and altitude stays within .10 m of target through capture end. The demo targets 1.5 m in the local frame. SITL zero is approximately .21 m above ground in H480 plant coordinates, hence the target of 1.71 m in its fault table. Virtual uses 1.50 m. Under nominal position, velocity, CTBR and HOLD commands all ten demonstrations confirmed HOLD. Whole-flight peak heights (Virtual / SITL, m) were X500 1.523 / 1.603, Iris 1.497 / 1.612, Vision 1.527 / 1.698, H480 1.520 / 1.743, QAV250 1.607 / 1.832.
+Here vz is positive down. Start timing at the first armed mean motor command within .05 of injection in the last ten seconds before exit. Settling is the first instant from which absolute vz stays below .15 m/s and altitude stays within .10 m of target through capture end. The demo targets 1.5 m in the local frame. SITL zero is approximately .21 m above ground in H480 plant coordinates, hence the target of 1.71 m in its fault table. Virtual uses 1.50 m. Under nominal position, velocity, CTBR and HOLD commands all ten demonstrations confirmed HOLD. Whole-flight peak heights (Virtual / SITL, m) were X500 1.524 / 1.600, Iris 1.499 / 1.612, Vision 1.527 / 1.698, H480 1.504 / 1.754, QAV250 1.607 / 1.833.
 
 ## Reproduction
 
@@ -85,6 +93,8 @@ python scripts/compare_px4.py live --runs 2
 python scripts/compare_px4.py before --runs 2
 python scripts/compare_px4.py after --runs 2
 python scripts/report_px4.py
+python scripts/compare_px4.py live --waypoint --runs 1
+python scripts/compare_px4.py after --waypoint --runs 2
 python scripts/check_px4_demo.py
 python scripts/check_px4_demo.py --sitl
 python scripts/check_recovery.py
@@ -97,6 +107,6 @@ The compressed CSV headers identify units by field. Time is seconds, linear stat
 
 ## Verification record
 
-Seventeen Rust tests passed across core, sim and Studio. The final Python run passed 112 tests including all five digest-checked reimports and both recorded firmware comparisons. The lifecycle check passed separately before the last run. The last run timed out reading /tmp/heavenjo_decoy_px4_25456.pid and a later retry skipped because WSL returned Wsl/Service/E_UNEXPECTED even for /bin/true. Cleanup of that test decoy remains unconfirmed. No global WSL restart was attempted.
+All 21 Rust tests passed. The Python suite passed 114 checks before WSL timed out reading a decoy PID file during startup. The lifecycle harness now signals readiness through its own pipe, scopes cleanup to a unique directory and child, and checks both are gone. Both lifecycle checks passed on rerun, covering 115 distinct passing Python tests across runs. No global WSL restart was used. The two earlier decoy paths were absent on inspection.
 
-Twenty scene routes reached their goals. The Python backend has a regression for deep cylinder overlap at the industrial silo axis. The native Studio collision shim still uses the underlying MuJoCo query directly. Wheel installation from a local directory without a package index succeeded. Two fresh Python processes flew the same persistent survey_hex derivative with no rebuild, ending at NED [1.998988, 0, -1.499472] m. This is a custom sixth model with generated visuals and no native firmware profile. The Windows portable ZIP was assembled in a separate output directory and the two catalog files and demo script were hash checked. Interactive controls remain unverified.
+The Python tests cover all 20 airframe and scene combinations, five digest-checked reimports, a local SDF and startup pair, and a custom six-rotor derivative. Two fresh processes with locally installed wheels flew the same survey_hex to [1.999062, 0, -1.499428] m. Windows testing used the environment's zlib.dll. No standalone dependency closure or interactive Studio check was made in this pass.

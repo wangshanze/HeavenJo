@@ -17,11 +17,14 @@ from pymavlink import mavutil
 DT = 0.004
 START = 2500
 END = 6000
+WAYPOINT = False
 OUT = Path("docs/px4-traces")
 FIELDS = "time,x,y,z,vx,vy,vz,roll,pitch,yaw,armed,crashed"
 
 
 def command(k):
+    if WAYPOINT:
+        return [2.0, -1.0, -2.0, np.pi / 4]
     if k < 2000:
         return [0.0, 0.0, -1.5, 0.0]
     if k < 3000:
@@ -71,9 +74,28 @@ def live(air, run, root):
         "CA_ROTOR0_PY",
         "MAV_TYPE",
         "MPC_THR_MIN",
+        "MPC_ACC_DECOUPLE",
+        "MPC_XY_VEL_I_ACC",
+        "MPC_XY_VEL_D_ACC",
+        "MPC_XY_P",
+        "MPC_VELD_LP",
+        "HTE_THR_RANGE",
+        "HTE_HT_NOISE",
+        "IMU_GYRO_CUTOFF",
+        "SENS_GPS0_DELAY",
+        "EKF2_PREDICT_US",
+        "EKF2_TAU_POS",
+        "EKF2_TAU_VEL",
+        "EKF2_DELAY_MAX",
+        "EKF2_GPS_P_NOISE",
+        "EKF2_GPS_V_NOISE",
+        "EKF2_ACC_NOISE",
+        "EKF2_GYR_NOISE",
+        "EKF2_ACC_B_NOISE",
         "PWM_MAIN_FUNC" + str(len(spec["rotors"])),
     ]
     params, logs, rows = {}, [], []
+    estimates = []
     try:
         sim.start()
         sim.reset([0.0, 0.0, 0.0], False, False)
@@ -100,6 +122,10 @@ def live(air, run, root):
                     if msg.param_type == 6:
                         val = struct.unpack("<i", struct.pack("<f", val))[0]
                     params[msg.param_id] = val
+                if msg.get_type() == "LOCAL_POSITION_NED" and msg.get_srcSystem() == 1:
+                    estimates.append(
+                        [k * DT, msg.time_boot_ms, msg.x, msg.y, msg.z, msg.vx, msg.vy, msg.vz]
+                    )
                 if msg.get_type() == "STATUSTEXT":
                     logs.append(msg.text)
             if k % 125 == 0:
@@ -127,6 +153,11 @@ def live(air, run, root):
                         raise RuntimeError(("arm failed", logs[-22:]))
                 k += 1
         write(key, rows)
+        # Diagnostic only. Never substitute estimated states for plant truth.
+        with gzip.open(OUT / (key + "_local.csv.gz"), "wt") as f:
+            np.savetxt(
+                f, estimates, delimiter=",", fmt="%.7f", header="received_s,time_boot_ms,x,y,z,vx,vy,vz"
+            )
         assert all(r[-2] and not r[-1] for r in rows[500:])
         assert not set(wanted) - params.keys(), set(wanted) - params.keys()
         assert params["SYS_AUTOSTART"] == int(spec["px4_airframe_id"].split("_")[0])
@@ -141,7 +172,25 @@ def live(air, run, root):
             "COM_SPOOLUP_TIME": 1.0,
             "MPC_TKO_RAMP_T": 3.0,
             "MAV_TYPE": 13 if len(spec["rotors"]) == 6 else 2,
+            "MPC_ACC_DECOUPLE": 1,
+            "MPC_XY_VEL_I_ACC": spec["gains"]["mpc_xy_vel_i_acc"],
+            "MPC_XY_VEL_D_ACC": spec["gains"]["mpc_xy_vel_d_acc"],
+            "MPC_XY_P": spec["gains"]["mpc_xy_p"],
+            "MPC_VELD_LP": 5.,
+            "HTE_THR_RANGE": .2,
+            "HTE_HT_NOISE": .0036,
             "MPC_THR_MIN": spec["gains"]["mpc_thr_min"],
+            "IMU_GYRO_CUTOFF": spec["gains"]["gyro_cutoff_hz"],
+            "SENS_GPS0_DELAY": 10,
+            "EKF2_PREDICT_US": 10000,
+            "EKF2_TAU_POS": 0.25,
+            "EKF2_TAU_VEL": 0.25,
+            "EKF2_DELAY_MAX": 200,
+            "EKF2_GPS_P_NOISE": 0.5,
+            "EKF2_GPS_V_NOISE": 0.3,
+            "EKF2_ACC_NOISE": 0.35,
+            "EKF2_GYR_NOISE": 0.015,
+            "EKF2_ACC_B_NOISE": 0.003,
             wanted[-1]: 100 + len(spec["rotors"]),
         }.items():
             assert np.isclose(params[field], value), (field, params[field], value)
@@ -205,7 +254,14 @@ if __name__ == "__main__":
     )
     parser.add_argument("--runs", type=int, default=2)
     parser.add_argument("--root", default="~/PX4-Autopilot")
+    parser.add_argument(
+        "--waypoint", action="store_true", help="Run the separate 12 s Rust takeoff waypoint"
+    )
     args = parser.parse_args()
+    if args.waypoint:
+        WAYPOINT = True
+        END = 3000
+        OUT = OUT / "waypoint"
     if args.runs < 1:
         parser.error("runs must be positive")
     failures = []

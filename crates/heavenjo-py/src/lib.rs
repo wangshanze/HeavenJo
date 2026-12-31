@@ -43,8 +43,12 @@ fn mode_to_str(mode: ControlMode) -> &'static str {
 }
 
 fn parse_spec_json(spec_json: &str) -> PyResult<AirframeSpec> {
-    serde_json::from_str::<AirframeSpec>(spec_json)
-        .map_err(|e| PyValueError::new_err(format!("Invalid AirframeSpec JSON: {e}")))
+    let spec = serde_json::from_str::<AirframeSpec>(spec_json)
+        .map_err(|e| PyValueError::new_err(format!("Invalid AirframeSpec JSON: {e}")))?;
+    if spec.inverse_inertia().is_none() {
+        return Err(PyValueError::new_err("Inertia tensor must be positive definite"));
+    }
+    Ok(spec)
 }
 
 fn resolve_spec(
@@ -1324,6 +1328,7 @@ impl RustBatchQuadSim {
             let d = PyDict::new_bound(py);
             d.set_item("mass", env.quad.spec.mass)?;
             d.set_item("inertia_diag", env.quad.spec.inertia_diag)?;
+            d.set_item("inertia_offdiag", env.quad.spec.inertia_offdiag)?;
             d.set_item("motor_constant", env.quad.spec.motor_constant)?;
             d.set_item("time_constant_up", env.quad.spec.time_constant_up)?;
             d.set_item("time_constant_down", env.quad.spec.time_constant_down)?;

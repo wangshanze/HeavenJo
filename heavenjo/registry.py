@@ -152,6 +152,7 @@ def _plant(files, params):
     return dict(
         mass=mass,
         inertia_diag=inertia.diagonal().tolist(),
+        inertia_offdiag=inertia[np.triu_indices(3, 1)].tolist(),
         rotors=rotors,
         linear_drag_coeff=[0.0] * 3,
         quad_drag_coeff=[0.0] * 3,
@@ -299,7 +300,7 @@ def validate(spec):
     if not re.fullmatch("[a-z][a-z0-9_]{0,47}", spec["name"]):
         raise ValueError("Use a lowercase identifier")
     for group, keys in (
-        ("gains", set(catalog()["gain_keys"])),
+        ("gains", set(catalog()["gain_keys"]) - {"gyro_cutoff_hz"}),
         ("battery", set(next(iter(catalog()["models"].values()))["battery"])),
     ):
         missing = keys - spec[group].keys()
@@ -336,6 +337,12 @@ def validate(spec):
         <= 0
     ):
         raise ValueError("Nonpositive physical parameter")
+    if spec["gains"].get("gyro_cutoff_hz", 40.0) < 0:
+        raise ValueError("Negative gyro cutoff")
+    x, y, z = spec["inertia_diag"]
+    xy, xz, yz = spec.get("inertia_offdiag", (0, 0, 0))
+    if np.linalg.eigvalsh([[x, xy, xz], [xy, y, yz], [xz, yz, z]]).min() <= 0:
+        raise ValueError("Inertia tensor must be positive definite")
     span = spec.get("input_scaling")
     if span is None:
         span = spec["max_rot_velocity"] - spec["idle_rot_velocity"]

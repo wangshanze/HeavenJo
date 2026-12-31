@@ -36,6 +36,7 @@
     "mc_yawrate_i": "MC_YAWRATE_I",
     "mc_yawrate_d": "MC_YAWRATE_D",
     "mc_yr_int_lim": "MC_YR_INT_LIM",
+    "gyro_cutoff_hz": "IMU_GYRO_CUTOFF",
     "dgyro_cutoff_hz": "IMU_DGYRO_CUTOFF"
   },
   "defaults": {
@@ -72,6 +73,7 @@
     "MC_YAWRATE_I": 0.1,
     "MC_YAWRATE_D": 0.0,
     "MC_YR_INT_LIM": 0.3,
+    "IMU_GYRO_CUTOFF": 40.0,
     "IMU_DGYRO_CUTOFF": 20.0,
     "MPC_THR_HOVER": 0.5,
     "THR_MDL_FAC": 0.0,

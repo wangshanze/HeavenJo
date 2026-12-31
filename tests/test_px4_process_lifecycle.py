@@ -11,7 +11,12 @@ Tests:
 
 from __future__ import annotations
 
+import base64
 import os
+import queue
+import threading
+import uuid
+from contextlib import contextmanager
 import re
 import subprocess
 import time
@@ -54,7 +59,9 @@ def _wsl_is_pid_alive(pid: int) -> bool:
         timeout=10,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    return "ALIVE" in (r.stdout or "")
+    r.check_returncode()
+    assert r.stdout.strip() in ("ALIVE", "DEAD"), r.stdout
+    return r.stdout.strip() == "ALIVE"
 
 
 def _wsl_has_px4_binary() -> bool:
@@ -73,54 +80,88 @@ def _wsl_has_px4_binary() -> bool:
         return False
 
 
-@pytest.mark.skipif(not _wsl_has_px4_binary(), reason="Requires Windows + WSL2 compiled PX4 binary")
-def test_owned_px4_lifecycle_preserves_independent_px4_instance() -> None:
-    import base64
-    import heavenjo_rs
-
-    # 1. Spawn an independent decoy PX4 SITL instance (-i 5, TCP :4565, isolated workdir) via its own Popen
-    decoy_workdir = f"/tmp/heavenjo_decoy_px4_{os.getpid()}"
-    decoy_pidfile = f"/tmp/heavenjo_decoy_px4_{os.getpid()}.pid"
-    decoy_script = (
-        f"PX4_ROOT=$(cd ~/PX4-Autopilot && pwd)\n"
-        f"mkdir -p \"{decoy_workdir}\"\n"
-        f"export PX4_ROOT PX4_SIM_MODEL=none_iris PX4_SIM_HOSTNAME=127.0.0.1\n"
-        f"export DECOY_PIDFILE=\"{decoy_pidfile}\" DECOY_WORKDIR=\"{decoy_workdir}\"\n"
-        "exec setsid bash -c 'echo $$ > \"$DECOY_PIDFILE\"; "
-        "exec \"$PX4_ROOT/build/px4_sitl_default/bin/px4\" -d \"$PX4_ROOT/build/px4_sitl_default/etc\" "
-        "-s etc/init.d-posix/rcS -i 5 -w \"$DECOY_WORKDIR\"'\n"
-    )
-    b64 = base64.b64encode(decoy_script.encode("utf-8")).decode("ascii")
-    decoy_proc = subprocess.Popen(
-        ["wsl.exe", "--exec", "bash", "-lc", f"echo {b64} | base64 -d | bash"],
-        stdin=subprocess.DEVNULL,
+@contextmanager
+def _independent_px4():
+    # Keep a single WSL client for launch, lifetime and cleanup. Starting a
+    # second client to poll a pidfile during cold boot could deadlock WSL.
+    # The wrapper owns an unreaped child and its unique temporary directory.
+    # Closing the Windows pipe also triggers cleanup on early test failures.
+    workdir = f"/tmp/heavenjo_decoy_px4_{os.getpid()}_{uuid.uuid4().hex}"
+    script = r"""
+set -eu
+root="$HOME/PX4-Autopilot/build/px4_sitl_default"
+dir=WORKDIR
+mkdir "$dir"
+cleanup() {
+    if [[ -n ${child:-} ]]; then
+        if [[ -r /proc/$child/cmdline ]] && grep -Fqx "$dir" < <(tr '\0' '\n' < /proc/$child/cmdline); then
+            kill -TERM "$child" 2>/dev/null || true
+            for i in {1..20}; do
+                kill -0 "$child" 2>/dev/null || break
+                sleep .05
+            done
+            if [[ -r /proc/$child/cmdline ]] && grep -Fqx "$dir" < <(tr '\0' '\n' < /proc/$child/cmdline); then
+                kill -KILL "$child" 2>/dev/null || true
+            fi
+        fi
+        wait "$child" || true
+    fi
+    tail -10 "$dir/console.txt" >&2
+    rm -rf -- "$dir"
+}
+trap cleanup EXIT
+export PX4_SIM_MODEL=none_iris PX4_SIM_HOSTNAME=127.0.0.1
+setsid "$root/bin/px4" -d "$root/etc" -s etc/init.d-posix/rcS -i 5 -w "$dir" \
+    </dev/null >"$dir/console.txt" 2>&1 &
+child=$!
+echo "$child"
+read -r _ || true
+""".replace("WORKDIR", workdir)
+    b64 = base64.b64encode(script.encode()).decode("ascii")
+    proc = subprocess.Popen(
+        ["wsl.exe", "--exec", "bash", "-lc", f"bash <(echo {b64} | base64 -d)"],
+        stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
+        stderr=subprocess.PIPE,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-
-    decoy_pid = None
-    for _ in range(40):
-        r = subprocess.run(
-            ["wsl.exe", "--exec", "bash", "-lc", f"cat {decoy_pidfile} 2>/dev/null || true"],
-            capture_output=True,
-            text=True,
-            timeout=5,
+    pid = None
+    try:
+        ready = queue.Queue()
+        threading.Thread(target=lambda: ready.put(proc.stdout.readline()), daemon=True).start()
+        line = ready.get(timeout=30).strip()
+        assert line.isdigit(), f"Failed to launch decoy in {workdir}: {line!r}"
+        pid = int(line)
+        assert _wsl_is_pid_alive(pid), "Independent decoy PX4 exited prematurely"
+        yield pid
+    finally:
+        proc.stdin.close()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.terminate()
+            proc.wait(timeout=5)
+            pytest.fail(f"WSL did not confirm cleanup of {workdir}")
+        assert proc.returncode == 0, proc.stderr.read()
+        if pid is not None:
+            assert not _wsl_is_pid_alive(pid), f"Decoy process {pid} leaked"
+        subprocess.run(
+            ["wsl.exe", "--exec", "test", "!", "-e", workdir],
+            check=True,
+            timeout=15,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-        s = (r.stdout or "").strip()
-        if s.isdigit():
-            decoy_pid = int(s)
-            break
-        time.sleep(0.1)
 
-    if decoy_pid is None:
-        decoy_proc.terminate()
-        out = decoy_proc.stdout.read() if decoy_proc.stdout else ""
-        pytest.fail(f"Failed to launch independent decoy PX4. Output:\n{out}")
-    assert _wsl_is_pid_alive(decoy_pid), "Independent decoy PX4 exited prematurely"
 
+@pytest.mark.skipif(not _wsl_has_px4_binary(), reason="Requires Windows + WSL2 compiled PX4 binary")
+def test_owned_px4_lifecycle_preserves_independent_px4_instance() -> None:
+    import heavenjo_rs
+
+    with _independent_px4() as decoy_pid:
+        _exercise_owned_sim(heavenjo_rs, decoy_pid)
+
+
+def _exercise_owned_sim(heavenjo_rs, decoy_pid):
     sim = None
     owned_pid_1 = None
     owned_pid_2 = None
@@ -160,23 +201,3 @@ def test_owned_px4_lifecycle_preserves_independent_px4_instance() -> None:
     finally:
         if sim is not None:
             sim.stop()
-        # Clean up ONLY our own decoy PID
-        if decoy_pid is not None:
-            subprocess.run(
-                [
-                    "wsl.exe",
-                    "--exec",
-                    "bash",
-                    "-lc",
-                    f"kill -TERM -- -{decoy_pid} 2>/dev/null || kill -TERM {decoy_pid} 2>/dev/null || true; "
-                    f"sleep 0.2; kill -KILL -- -{decoy_pid} 2>/dev/null || kill -KILL {decoy_pid} 2>/dev/null || true; "
-                    f"rm -rf {decoy_workdir} {decoy_pidfile}",
-                ],
-                timeout=10,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        try:
-            decoy_proc.terminate()
-            decoy_proc.wait(timeout=2.0)
-        except Exception:
-            pass

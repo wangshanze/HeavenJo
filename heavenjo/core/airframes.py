@@ -186,6 +186,7 @@ class PX4Gains:
     mc_yawrate_d: float = 0.0
     mc_yr_int_lim: float = 0.30
     dgyro_cutoff_hz: float = 30.0
+    gyro_cutoff_hz: float = 40.0
 
 
 @dataclass
@@ -221,6 +222,8 @@ class AirframeSpec:
     battery: BatteryConfig = field(default_factory=BatteryConfig)
     sensor_noise: SensorNoiseConfig = field(default_factory=SensorNoiseConfig)
 
+    inertia_offdiag: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+
     @property
     def num_rotors(self) -> int:
         return len(self.rotors)
@@ -235,6 +238,7 @@ class AirframeSpec:
                 "provenance": self.provenance,
                 "provider": self.provider, "firmware_hover": self.firmware_hover,
                 "mass": float(self.mass),
+                "inertia_offdiag": list(self.inertia_offdiag),
                 "inertia_diag": [float(x) for x in self.inertia_diag],
                 "motor_constant": float(self.motor_constant),
                 "moment_constant": float(self.moment_constant),
@@ -282,6 +286,7 @@ class AirframeSpec:
             provenance=d.get("provenance") or {},
             provider=d.get("provider", "local"), firmware_hover=d.get("firmware_hover"),
             mass=float(d["mass"]),
+            inertia_offdiag=tuple(float(x) for x in d.get("inertia_offdiag", (0, 0, 0))),
             inertia_diag=tuple(float(x) for x in d["inertia_diag"]),
             motor_constant=float(d["motor_constant"]),
             moment_constant=float(d["moment_constant"]),
