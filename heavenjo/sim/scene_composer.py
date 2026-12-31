@@ -17,7 +17,10 @@ from typing import Dict, Optional, Tuple, Union
 import mujoco
 
 PACKAGE_ROOT = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
-ASSETS_ROOT = PACKAGE_ROOT / "assets"
+# Wheels bundle the models under heavenjo. Source and frozen apps keep a sibling assets tree.
+ASSETS_ROOT = Path(__file__).resolve().parents[1] / "assets"
+if not ASSETS_ROOT.is_dir():
+    ASSETS_ROOT = PACKAGE_ROOT / "assets"
 
 BUILTIN_SCENES: Dict[str, Path] = {
     "courtyard_pillars": ASSETS_ROOT / "scenes" / "courtyard_pillars.xml",

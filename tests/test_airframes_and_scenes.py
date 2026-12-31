@@ -252,6 +252,68 @@ def test_virtual_mavlink_closed_loop_flight_every_airframe(airframe: str):
     assert proc.returncode == 0, f"MAVLink demo failed for {airframe}:\n{proc.stdout}\n{proc.stderr}"
     assert stats["motor_len"] == expected_rotors
     assert stats["active_motors"] == expected_rotors, f"{airframe} active motors {stats['active_motors']}/{expected_rotors}"
-    assert stats["max_alt"] >= 1.25, f"{airframe} max alt too low: {stats['max_alt']}"
+    assert 1.25 <= stats["max_alt"] <= 2.5, f"{airframe} max alt out of range: {stats['max_alt']}"
     assert stats["max_x"] >= 0.80, f"{airframe} failed forward waypoint: max_x={stats['max_x']}"
     assert stats["crashed"] is False
+
+
+def test_standalone_hover_presets_match_core():
+    import runpy
+
+    presets = runpy.run_path(str(DEMO_SCRIPT))["AIRFRAME_FALLBACK_HOVER"]
+    assert set(presets) == set(ALL_AIRFRAMES)
+    for name, thrust in presets.items():
+        assert thrust == pytest.approx(get_airframe_spec(name).hover_thrust_norm, abs=5e-7)
+
+
+@pytest.mark.parametrize("airframe", ALL_AIRFRAMES)
+def test_hil_active_channels(airframe):
+    from heavenjo.core.quad_6dof import Quad6DoF
+    from heavenjo.mavlink.px4_hil_bridge import PX4HILBridge, PX4HILConfig
+    from pymavlink.dialects.v20 import common as mav
+
+    state = Quad6DoF(airframe).reset()
+    n = len(state.motor_omega)
+    bridge = PX4HILBridge()
+    assert bridge.last_motor_cmd.shape == (4,)
+    u, armed, ok = bridge.exchange_step(state)
+    assert not armed and not ok and u.shape == bridge.last_motor_cmd.shape == (n,)
+
+    serial = PX4HILBridge(PX4HILConfig(transport="serial", num_rotors=n))
+    assert serial.exchange_step(state)[0].shape == (n,)
+    encoder = mav.MAVLink(None)
+    values = np.arange(16) / 16
+    packet = encoder.hil_actuator_controls_encode(1000, values.tolist(), 128, 0).pack(encoder)
+
+    class Loopback:
+        in_waiting = len(packet)
+
+        def write(self, payload):
+            assert payload
+
+        def read(self, size):
+            return packet
+
+        def close(self):
+            pass
+
+    serial._serial = Loopback()
+    serial._mav = mav.MAVLink(None)
+    u, armed, ok = serial.exchange_step(state)
+    assert armed and ok
+    np.testing.assert_array_equal(u, values[:n])
+    np.testing.assert_array_equal(serial.last_motor_cmd, u)
+    serial.stop()
+    assert not serial.last_armed and not serial.last_motor_cmd.any()
+
+
+@pytest.mark.parametrize("airframe", ALL_AIRFRAMES)
+def test_industrial_lamp_clearance(airframe):
+    env = HeavenJoEnv(airframe=airframe, scene="industrial_park", use_mujoco=True)
+    try:
+        _, hit = env.reset(options={"start_pos_ned": [4, -2.8, -6.1]})
+        assert "lightarm_1" in hit["hits"]
+        _, clear = env.reset(options={"start_pos_ned": [4, -2.8, -5.5]})
+        assert not clear["collided"]
+    finally:
+        env.close()

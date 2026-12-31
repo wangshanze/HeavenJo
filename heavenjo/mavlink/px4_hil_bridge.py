@@ -42,6 +42,8 @@ class PX4HILConfig:
     lockstep: bool = True
     step_timeout_s: float = 0.05
     gps_hz: float = 10.0
+    # Used until launch or the first state supplies the active motor count.
+    num_rotors: int = 4
 
 
 class PX4HILBridge:
@@ -60,9 +62,18 @@ class PX4HILBridge:
         self._last_gps_sim_t: float = -1.0
         self._serial_connected: bool = False
         self._serial_peer: str = "Disconnected"
-        self._serial_motor_cmd = np.zeros(4, dtype=np.float64)
+        self._num_rotors = 0
+        self._set_rotor_count(self.cfg.num_rotors)
         self._serial_armed: bool = False
         self._serial_rx_count: int = 0
+
+    def _set_rotor_count(self, count: int) -> None:
+        if not isinstance(count, (int, np.integer)) or not 4 <= count <= 8:
+            raise ValueError("HIL requires 4 to 8 rotors")
+        if count != self._num_rotors:
+            self._num_rotors = int(count)
+            self._serial_motor_cmd = np.zeros(count, dtype=np.float64)
+            self._serial_armed = False
 
     @property
     def connected(self) -> bool:
@@ -75,7 +86,7 @@ class PX4HILBridge:
     @property
     def last_motor_cmd(self) -> np.ndarray:
         if self._rs is not None:
-            return np.array(self._rs.last_motor_cmd(), dtype=np.float64)
+            return np.array(self._rs.last_motor_cmd()[:self._num_rotors], dtype=np.float64)
         return self._serial_motor_cmd.copy()
 
     @property
@@ -113,6 +124,9 @@ class PX4HILBridge:
             self._rs.stop()
             return
         self._serial_connected = False
+        self._serial_motor_cmd.fill(0.0)
+        self._serial_armed = False
+        self._last_gps_sim_t = -1.0
         self._serial_peer = "Disconnected"
         if self._serial is not None:
             try:
@@ -127,6 +141,7 @@ class PX4HILBridge:
         return self._serial_connected
 
     def exchange_step(self, state: QuadState, sensors: Optional[dict] = None) -> Tuple[np.ndarray, bool, bool]:
+        self._set_rotor_count(len(state.motor_omega))
         if self._rs is not None:
             u, armed, ok = self._rs.exchange_step_state(
                 [float(x) for x in state.pos_ned],
@@ -136,7 +151,7 @@ class PX4HILBridge:
                 [float(x) for x in state.imu_accel_frd],
                 float(state.sim_time),
             )
-            return np.array(u, dtype=np.float64), bool(armed), bool(ok)
+            return np.array(u[:self._num_rotors], dtype=np.float64), bool(armed), bool(ok)
 
         # Serial USB HITL path
         if self._serial is None or self._mav is None:
@@ -184,7 +199,7 @@ class PX4HILBridge:
                 continue
             for msg in self._mav.parse_buffer(data) or []:
                 if msg.get_type() == "HIL_ACTUATOR_CONTROLS":
-                    self._serial_motor_cmd = np.clip(np.array(msg.controls[:4], dtype=np.float64), 0.0, 1.0)
+                    self._serial_motor_cmd = np.clip(np.array(msg.controls[:self._num_rotors], dtype=np.float64), 0.0, 1.0)
                     self._serial_armed = bool(int(msg.mode) & MAV_MODE_FLAG_SAFETY_ARMED)
                     self._serial_rx_count += 1
                     got_reply = True
@@ -203,6 +218,7 @@ class PX4HILBridge:
         spec = get_airframe_spec(airframe) if isinstance(airframe, str) else airframe
         try:
             msg = self._rs.launch_wsl2_px4(px4_dir_wsl, spec.to_rust_json())
+            self._set_rotor_count(spec.num_rotors)
             return True, str(msg)
         except Exception as exc:
             return False, str(exc)

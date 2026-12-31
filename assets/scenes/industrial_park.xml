@@ -15,19 +15,20 @@
 
   <visual>
     <global offwidth="2560" offheight="1600"/>
+    <rgba fog="0.76 0.84 0.90 1"/>
     <quality shadowsize="4096"/>
-    <headlight ambient="0.34 0.36 0.39" diffuse="0.45 0.46 0.48" specular="0.16 0.16 0.18"/>
-    <map znear="0.002" zfar="180"/>
+    <headlight ambient="0.36 0.39 0.46" diffuse="0.20 0.21 0.22" specular="0.16 0.16 0.18"/>
+    <map znear="0.002" zfar="20" fogstart="1.50" fogend="4.8"/>
   </visual>
 
   <asset>
     <texture name="ip_sky" type="skybox" builtin="gradient" rgb1="0.40 0.64 0.90" rgb2="0.80 0.88 0.96" width="512" height="512"/>
-    <texture name="ip_ground_tex" type="2d" builtin="checker" rgb1="0.36 0.42 0.28" rgb2="0.33 0.39 0.26" width="512" height="512"/>
-    <material name="ip_ground_mat" texture="ip_ground_tex" texrepeat="1 1" texuniform="true" reflectance="0.03" specular="0.06" shininess="0.10"/>
+    <texture name="ip_ground_tex" type="2d" file="textures/grass.png"/>
+    <material name="ip_ground_mat" texture="ip_ground_tex" texrepeat="0.18 0.18" texuniform="true" reflectance="0" specular="0.06" shininess="0.10"/>
 
     <!-- Road, concrete & markings -->
-    <material name="ip_asphalt" rgba="0.20 0.21 0.23 1" specular="0.12" shininess="0.20"/>
-    <material name="ip_concrete" rgba="0.64 0.64 0.62 1" specular="0.10" shininess="0.15"/>
+    <material name="ip_asphalt" texture="ip_asphalt_map" texuniform="true" texrepeat="0.32 0.32" specular="0.12" shininess="0.20"/>
+    <material name="ip_concrete" texture="ip_concrete_map" texuniform="true" texrepeat="0.32 0.32" specular="0.10" shininess="0.15"/>
     <material name="ip_curb" rgba="0.74 0.74 0.72 1" specular="0.10" shininess="0.15"/>
     <material name="ip_yellow" rgba="0.95 0.78 0.12 1" specular="0.18" shininess="0.25"/>
     <material name="ip_white" rgba="0.92 0.93 0.94 1" specular="0.12" shininess="0.20"/>
@@ -57,6 +58,16 @@
     <material name="ip_leaf_mid" rgba="0.24 0.48 0.22 1" specular="0.08" shininess="0.12"/>
     <material name="ip_leaf_bright" rgba="0.32 0.56 0.24 1" specular="0.10" shininess="0.15"/>
     <material name="ip_goal_mat" rgba="0.10 0.88 0.44 0.55" emission="0.45"/>
+    <texture name="ip_operations_map" type="2d" file="textures/operations.png"/>
+    <material name="ip_operations" rgba="1 1 1 1" texture="ip_operations_map" emission="0.22"/>
+    <texture name="ip_fabrication_map" type="2d" file="textures/fabrication.png"/>
+    <material name="ip_fabrication" rgba="1 1 1 1" texture="ip_fabrication_map" emission="0.22"/>
+    <texture name="ip_bridge_map" type="2d" file="textures/bridge.png"/>
+    <material name="ip_bridge" rgba="1 1 1 1" texture="ip_bridge_map" emission="0.22"/>
+    <material name="ip_rubber" rgba="0.095 0.11 0.14 1" />
+    <material name="ip_luminous" rgba="0.95 0.88 0.68 1" emission="0.55"/>
+    <texture name="ip_asphalt_map" type="2d" file="textures/asphalt.png"/>
+    <texture name="ip_concrete_map" type="2d" file="textures/concrete.png"/>
   </asset>
 
   <default>
@@ -70,11 +81,11 @@
 
   <worldbody>
     <!-- Warm daylight sun with shadows + sky fill light -->
-    <light name="ip_sun" pos="-8.0 -18.0 28.0" dir="0.35 0.45 -0.82" diffuse="0.95 0.92 0.86" specular="0.35 0.34 0.32" castshadow="true"/>
-    <light name="ip_sky_fill" pos="22.0 15.0 24.0" dir="-0.2 -0.2 -0.95" diffuse="0.32 0.38 0.46" specular="0.08 0.10 0.12" castshadow="false"/>
+    <light name="ip_sun" directional="true" pos="-8.0 -18.0 28.0" dir="0.35 0.45 -0.82" diffuse="0.75 0.68 0.57" specular="0.35 0.34 0.32" castshadow="true"/>
+    <light name="ip_sky_fill" directional="true" pos="22.0 15.0 24.0" dir="-0.2 -0.2 -0.95" diffuse="0.2 0.24 0.30" specular="0.08 0.10 0.12" castshadow="false"/>
 
     <!-- Elevated 3/4 aerial overview framing the entire industrial park (target 16.0, 0.5, 2.2) -->
-    <camera name="overview_cam" pos="-5.5 -24.0 15.5" xyaxes="0.7516 -0.6596 0.0000 0.2492 0.2840 0.9259" fovy="50"/>
+    <camera name="overview_cam" pos="-5.5 -24.0 15.5" xyaxes="0.7516 -0.6596 0.0000 0.298 0.340 0.892" fovy="50"/>
 
     <!-- Infinite natural perimeter ground plane (size="0 0" avoids inflating stat.extent) -->
     <geom name="floor" type="plane" pos="16.0 0.0 0.0" size="0 0 0.1" material="ip_ground_mat" class="ip_col"/>
@@ -191,11 +202,11 @@
 
     <!-- Utility Streetlight Poles along service road (clear of road at y = +-3.65m) -->
     <geom name="lightpole_1" type="cylinder" pos="4.0 3.75 3.1" size="0.08 3.1" material="ip_steel" class="ip_col"/>
-    <geom name="lightarm_1" type="box" pos="4.0 3.15 6.1" size="0.08 0.60 0.07" material="ip_steel" class="ip_vis"/>
+    <geom name="lightarm_1" type="box" pos="4.0 3.15 6.1" size="0.08 0.60 0.07" material="ip_steel" class="ip_col"/>
     <geom name="lightpole_2" type="cylinder" pos="21.0 -3.75 3.1" size="0.08 3.1" material="ip_steel" class="ip_col"/>
-    <geom name="lightarm_2" type="box" pos="21.0 -3.15 6.1" size="0.08 0.60 0.07" material="ip_steel" class="ip_vis"/>
+    <geom name="lightarm_2" type="box" pos="21.0 -3.15 6.1" size="0.08 0.60 0.07" material="ip_steel" class="ip_col"/>
     <geom name="lightpole_3" type="cylinder" pos="31.0 3.75 3.1" size="0.08 3.1" material="ip_steel" class="ip_col"/>
-    <geom name="lightarm_3" type="box" pos="31.0 3.15 6.1" size="0.08 0.60 0.07" material="ip_steel" class="ip_vis"/>
+    <geom name="lightarm_3" type="box" pos="31.0 3.15 6.1" size="0.08 0.60 0.07" material="ip_steel" class="ip_col"/>
 
     <!-- Roadside Utility Equipment Skid / Generator near x=10.5, y=+4.4 (provides obstacle near road edge) -->
     <geom name="gen_skid" type="box" pos="10.2 4.55 0.88" size="1.15 0.58 0.88" material="ip_hazard_orange" class="ip_col"/>
@@ -204,29 +215,29 @@
     <!-- Tree 1 (West entry north, x=-1.5, y=+6.5) -->
     <geom name="tree1_trunk" type="cylinder" pos="-1.5 6.5 1.45" size="0.22 1.45" material="ip_trunk" class="ip_col"/>
     <geom name="tree1_canopy_a" type="sphere" pos="-1.5 6.5 3.55" size="1.55" material="ip_leaf_dark" class="ip_col"/>
-    <geom name="tree1_canopy_b" type="sphere" pos="-0.7 6.9 3.95" size="1.15" material="ip_leaf_mid" class="ip_vis"/>
-    <geom name="tree1_canopy_c" type="sphere" pos="-2.1 6.0 3.30" size="1.05" material="ip_leaf_bright" class="ip_vis"/>
+    <geom name="tree1_canopy_b" type="sphere" pos="-0.7 6.9 3.95" size="1.15" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="tree1_canopy_c" type="sphere" pos="-2.1 6.0 3.30" size="1.05" material="ip_leaf_bright" class="ip_col"/>
 
     <!-- Tree 2 (West entry south, x=-1.2, y=-6.8) -->
     <geom name="tree2_trunk" type="cylinder" pos="-1.2 -6.8 1.60" size="0.24 1.60" material="ip_trunk" class="ip_col"/>
     <geom name="tree2_canopy_a" type="sphere" pos="-1.2 -6.8 3.85" size="1.65" material="ip_leaf_mid" class="ip_col"/>
-    <geom name="tree2_canopy_b" type="sphere" pos="-0.4 -6.4 4.25" size="1.18" material="ip_leaf_bright" class="ip_vis"/>
-    <geom name="tree2_canopy_c" type="sphere" pos="-1.8 -7.3 3.45" size="1.10" material="ip_leaf_dark" class="ip_vis"/>
+    <geom name="tree2_canopy_b" type="sphere" pos="-0.4 -6.4 4.25" size="1.18" material="ip_leaf_bright" class="ip_col"/>
+    <geom name="tree2_canopy_c" type="sphere" pos="-1.8 -7.3 3.45" size="1.10" material="ip_leaf_dark" class="ip_col"/>
 
     <!-- Tree 3 (Cross-road island north, x=19.2, y=+12.5) -->
     <geom name="tree3_trunk" type="cylinder" pos="19.2 12.5 1.70" size="0.24 1.70" material="ip_trunk" class="ip_col"/>
     <geom name="tree3_canopy_a" type="sphere" pos="19.2 12.5 4.05" size="1.70" material="ip_leaf_dark" class="ip_col"/>
-    <geom name="tree3_canopy_b" type="sphere" pos="20.0 12.1 4.45" size="1.20" material="ip_leaf_mid" class="ip_vis"/>
+    <geom name="tree3_canopy_b" type="sphere" pos="20.0 12.1 4.45" size="1.20" material="ip_leaf_mid" class="ip_col"/>
 
     <!-- Tree 4 (East yard north, x=32.5, y=+8.5) -->
     <geom name="tree4_trunk" type="cylinder" pos="32.5 8.5 1.55" size="0.22 1.55" material="ip_trunk" class="ip_col"/>
     <geom name="tree4_canopy_a" type="sphere" pos="32.5 8.5 3.65" size="1.55" material="ip_leaf_mid" class="ip_col"/>
-    <geom name="tree4_canopy_b" type="sphere" pos="31.8 8.9 4.10" size="1.10" material="ip_leaf_bright" class="ip_vis"/>
+    <geom name="tree4_canopy_b" type="sphere" pos="31.8 8.9 4.10" size="1.10" material="ip_leaf_bright" class="ip_col"/>
 
     <!-- Tree 5 (East yard south, x=33.2, y=-8.2) -->
     <geom name="tree5_trunk" type="cylinder" pos="33.2 -8.2 1.65" size="0.24 1.65" material="ip_trunk" class="ip_col"/>
     <geom name="tree5_canopy_a" type="sphere" pos="33.2 -8.2 3.90" size="1.65" material="ip_leaf_dark" class="ip_col"/>
-    <geom name="tree5_canopy_b" type="sphere" pos="32.4 -7.7 4.35" size="1.15" material="ip_leaf_bright" class="ip_vis"/>
+    <geom name="tree5_canopy_b" type="sphere" pos="32.4 -7.7 4.35" size="1.15" material="ip_leaf_bright" class="ip_col"/>
 
     <!-- Trimmed perimeter hedges near Control Building & Entry -->
     <geom name="hedge_ops_n" type="box" pos="26.2 -5.2 0.50" size="2.4 0.42 0.50" material="ip_leaf_dark" class="ip_col"/>
@@ -238,5 +249,315 @@
       <geom name="goal_sphere" type="sphere" size="0.48" material="ip_goal_mat" class="ip_vis"/>
       <geom name="goal_ring" type="cylinder" size="0.72 0.03" pos="0 0 -0.6" material="ip_goal_mat" class="ip_vis"/>
     </body>
+
+    <!-- Pipeway bracing, clearance plate and striped collision guards -->
+    <geom name="bridge_sign" type="box" pos="13.25 0 5.46" size="1.36 0.34 0.015" material="ip_bridge" class="ip_vis" quat="0.5 0.5 -0.5 -0.5"/>
+    <geom name="foot_0_0" type="box" pos="13.4 -4.15 0.5" size="0.26 0.26 0.5" material="ip_yellow" class="ip_col"/>
+    <geom name="foot_band_0_0_0" type="box" pos="13.4 -4.15 0.28" size="0.265 0.265 0.09" material="ip_rubber" class="ip_vis"/>
+    <geom name="foot_band_0_0_1" type="box" pos="13.4 -4.15 0.74" size="0.265 0.265 0.09" material="ip_rubber" class="ip_vis"/>
+    <geom name="foot_0_1" type="box" pos="14.2 -4.15 0.5" size="0.26 0.26 0.5" material="ip_yellow" class="ip_col"/>
+    <geom name="foot_band_0_1_0" type="box" pos="14.2 -4.15 0.28" size="0.265 0.265 0.09" material="ip_rubber" class="ip_vis"/>
+    <geom name="foot_band_0_1_1" type="box" pos="14.2 -4.15 0.74" size="0.265 0.265 0.09" material="ip_rubber" class="ip_vis"/>
+    <geom name="foot_1_0" type="box" pos="13.4 4.15 0.5" size="0.26 0.26 0.5" material="ip_yellow" class="ip_col"/>
+    <geom name="foot_band_1_0_0" type="box" pos="13.4 4.15 0.28" size="0.265 0.265 0.09" material="ip_rubber" class="ip_vis"/>
+    <geom name="foot_band_1_0_1" type="box" pos="13.4 4.15 0.74" size="0.265 0.265 0.09" material="ip_rubber" class="ip_vis"/>
+    <geom name="foot_1_1" type="box" pos="14.2 4.15 0.5" size="0.26 0.26 0.5" material="ip_yellow" class="ip_col"/>
+    <geom name="foot_band_1_1_0" type="box" pos="14.2 4.15 0.28" size="0.265 0.265 0.09" material="ip_rubber" class="ip_vis"/>
+    <geom name="foot_band_1_1_1" type="box" pos="14.2 4.15 0.74" size="0.265 0.265 0.09" material="ip_rubber" class="ip_vis"/>
+    <geom name="web_0" type="capsule" fromto="13.28 -4.00 5.40 13.28 -3.20 5.85" size="0.036" material="ip_steel" class="ip_col"/>
+    <geom name="web_1" type="capsule" fromto="13.28 -3.20 5.85 13.28 -2.40 5.40" size="0.036" material="ip_steel" class="ip_col"/>
+    <geom name="web_2" type="capsule" fromto="13.28 -2.40 5.40 13.28 -1.60 5.85" size="0.036" material="ip_steel" class="ip_col"/>
+    <geom name="web_3" type="capsule" fromto="13.28 -1.60 5.85 13.28 -0.80 5.40" size="0.036" material="ip_steel" class="ip_col"/>
+    <geom name="web_4" type="capsule" fromto="13.28 -0.80 5.40 13.28 0.00 5.85" size="0.036" material="ip_steel" class="ip_col"/>
+    <geom name="web_5" type="capsule" fromto="13.28 0.00 5.85 13.28 0.80 5.40" size="0.036" material="ip_steel" class="ip_col"/>
+    <geom name="web_6" type="capsule" fromto="13.28 0.80 5.40 13.28 1.60 5.85" size="0.036" material="ip_steel" class="ip_col"/>
+    <geom name="web_7" type="capsule" fromto="13.28 1.60 5.85 13.28 2.40 5.40" size="0.036" material="ip_steel" class="ip_col"/>
+    <geom name="web_8" type="capsule" fromto="13.28 2.40 5.40 13.28 3.20 5.85" size="0.036" material="ip_steel" class="ip_col"/>
+    <geom name="web_9" type="capsule" fromto="13.28 3.20 5.85 13.28 4.00 5.40" size="0.036" material="ip_steel" class="ip_col"/>
+    <geom name="lamp_0" type="box" pos="4 2.7 6.03" size="0.16 0.35 0.075" material="ip_luminous" class="ip_col"/>
+    <geom name="lamp_1" type="box" pos="21 -2.7 6.03" size="0.16 0.35 0.075" material="ip_luminous" class="ip_col"/>
+    <geom name="lamp_2" type="box" pos="31 2.7 6.03" size="0.16 0.35 0.075" material="ip_luminous" class="ip_col"/>
+
+    <!-- Manufacturing hall, equipment louvers and control building -->
+    <geom name="fab_sign" type="box" pos="4.38 10 4.64" size="2.1 0.53 0.015" material="ip_fabrication" class="ip_vis" quat="0.5 0.5 -0.5 -0.5"/>
+    <geom name="flute_0" type="box" pos="4.47 6.6 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="flute_1" type="box" pos="4.47 7.215 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="flute_2" type="box" pos="4.47 7.83 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="flute_3" type="box" pos="4.47 8.445 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="flute_4" type="box" pos="4.47 9.06 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="flute_5" type="box" pos="4.47 9.675 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="flute_6" type="box" pos="4.47 10.29 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="flute_7" type="box" pos="4.47 10.905 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="flute_8" type="box" pos="4.47 11.52 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="flute_9" type="box" pos="4.47 12.135 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="flute_10" type="box" pos="4.47 12.75 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="flute_11" type="box" pos="4.47 13.365 2.17" size="0.04 0.046 2.07" material="ip_door" class="ip_vis"/>
+    <geom name="win_0" type="box" pos="4.46 6.97 5.59" size="0.06 0.49 0.42" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_win_0" type="box" pos="21.45 -12.38 2.49" size="0.055 0.45 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_rear_0" type="box" pos="22.25 -13.05 2.49" size="0.54 0.052 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="shutter_0_0" type="box" pos="6.8 6.191 0.45" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="shutter_1_0" type="box" pos="11.2 6.191 0.45" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="win_1" type="box" pos="4.46 8.17 5.59" size="0.06 0.49 0.42" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_win_1" type="box" pos="21.45 -11.3 2.49" size="0.055 0.45 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_rear_1" type="box" pos="23.54 -13.05 2.49" size="0.54 0.052 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="shutter_0_1" type="box" pos="6.8 6.191 0.91" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="shutter_1_1" type="box" pos="11.2 6.191 0.91" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="win_2" type="box" pos="4.46 9.37 5.59" size="0.06 0.49 0.42" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_win_2" type="box" pos="21.45 -10.22 2.49" size="0.055 0.45 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_rear_2" type="box" pos="24.83 -13.05 2.49" size="0.54 0.052 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="shutter_0_2" type="box" pos="6.8 6.191 1.37" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="shutter_1_2" type="box" pos="11.2 6.191 1.37" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="win_3" type="box" pos="4.46 10.57 5.59" size="0.06 0.49 0.42" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_win_3" type="box" pos="21.45 -9.14 2.49" size="0.055 0.45 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_rear_3" type="box" pos="26.12 -13.05 2.49" size="0.54 0.052 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="shutter_0_3" type="box" pos="6.8 6.191 1.83" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="shutter_1_3" type="box" pos="11.2 6.191 1.83" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="win_4" type="box" pos="4.46 11.77 5.59" size="0.06 0.49 0.42" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_win_4" type="box" pos="21.45 -8.06 2.49" size="0.055 0.45 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_rear_4" type="box" pos="27.41 -13.05 2.49" size="0.54 0.052 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="shutter_0_4" type="box" pos="6.8 6.191 2.29" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="shutter_1_4" type="box" pos="11.2 6.191 2.29" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="win_5" type="box" pos="4.46 12.97 5.59" size="0.06 0.49 0.42" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_win_5" type="box" pos="21.45 -6.98 2.49" size="0.055 0.45 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_rear_5" type="box" pos="28.7 -13.05 2.49" size="0.54 0.052 0.75" material="ip_glass" class="ip_vis"/>
+    <geom name="shutter_0_5" type="box" pos="6.8 6.191 2.75" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="shutter_1_5" type="box" pos="11.2 6.191 2.75" size="1.24 0.013 0.018" material="ip_steel" class="ip_vis"/>
+    <geom name="ops_sign" type="box" pos="21.38 -9.7 3.83" size="1.65 0.41 0.015" material="ip_operations" class="ip_vis" quat="0.5 0.5 -0.5 -0.5"/>
+    <geom name="ops_rear_band" type="box" pos="25.5 -13.06 3.81" size="4 0.071 0.18" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="gen_vent_0" type="box" pos="9.04 4.55 0.48" size="0.02 0.42 0.035" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_side_vent_0" type="box" pos="10.22 3.96 0.48" size="0.75 0.02 0.032" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_vent_1" type="box" pos="9.04 4.55 0.62" size="0.02 0.42 0.035" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_side_vent_1" type="box" pos="10.22 3.96 0.62" size="0.75 0.02 0.032" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_vent_2" type="box" pos="9.04 4.55 0.76" size="0.02 0.42 0.035" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_side_vent_2" type="box" pos="10.22 3.96 0.76" size="0.75 0.02 0.032" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_vent_3" type="box" pos="9.04 4.55 0.9" size="0.02 0.42 0.035" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_side_vent_3" type="box" pos="10.22 3.96 0.9" size="0.75 0.02 0.032" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_vent_4" type="box" pos="9.04 4.55 1.04" size="0.02 0.42 0.035" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_side_vent_4" type="box" pos="10.22 3.96 1.04" size="0.75 0.02 0.032" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_vent_5" type="box" pos="9.04 4.55 1.18" size="0.02 0.42 0.035" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_side_vent_5" type="box" pos="10.22 3.96 1.18" size="0.75 0.02 0.032" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_vent_6" type="box" pos="9.04 4.55 1.32" size="0.02 0.42 0.035" material="ip_rubber" class="ip_vis"/>
+    <geom name="gen_side_vent_6" type="box" pos="10.22 3.96 1.32" size="0.75 0.02 0.032" material="ip_rubber" class="ip_vis"/>
+    <geom name="rib_0_0" type="box" pos="21.44 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_1" type="box" pos="21.9 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_2" type="box" pos="22.36 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_3" type="box" pos="22.82 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_4" type="box" pos="23.28 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_5" type="box" pos="23.74 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_6" type="box" pos="24.2 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_7" type="box" pos="24.66 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_8" type="box" pos="25.12 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_9" type="box" pos="25.58 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_10" type="box" pos="26.04 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_11" type="box" pos="26.5 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_0_12" type="box" pos="26.96 6.562 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="latch_0_-1" type="box" pos="21.16 7.22 1.35" size="0.035 0.034 1.24" material="ip_curb" class="ip_vis"/>
+    <geom name="latch_0_1" type="box" pos="21.16 8.38 1.35" size="0.035 0.034 1.24" material="ip_curb" class="ip_vis"/>
+    <geom name="rib_1_0" type="box" pos="21.44 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_1" type="box" pos="21.9 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_2" type="box" pos="22.36 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_3" type="box" pos="22.82 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_4" type="box" pos="23.28 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_5" type="box" pos="23.74 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_6" type="box" pos="24.2 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_7" type="box" pos="24.66 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_8" type="box" pos="25.12 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_9" type="box" pos="25.58 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_10" type="box" pos="26.04 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_11" type="box" pos="26.5 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_1_12" type="box" pos="26.96 9.362 1.35" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="latch_1_-1" type="box" pos="21.16 10.02 1.35" size="0.035 0.034 1.24" material="ip_curb" class="ip_vis"/>
+    <geom name="latch_1_1" type="box" pos="21.16 11.18 1.35" size="0.035 0.034 1.24" material="ip_curb" class="ip_vis"/>
+    <geom name="rib_2_0" type="box" pos="21.44 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_1" type="box" pos="21.9 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_2" type="box" pos="22.36 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_3" type="box" pos="22.82 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_4" type="box" pos="23.28 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_5" type="box" pos="23.74 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_6" type="box" pos="24.2 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_7" type="box" pos="24.66 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_8" type="box" pos="25.12 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_9" type="box" pos="25.58 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_10" type="box" pos="26.04 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_11" type="box" pos="26.5 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="rib_2_12" type="box" pos="26.96 9.362 3.95" size="0.05 0.025 1.2" material="ip_steel" class="ip_vis"/>
+    <geom name="latch_2_-1" type="box" pos="21.16 10.02 3.95" size="0.035 0.034 1.24" material="ip_curb" class="ip_vis"/>
+    <geom name="latch_2_1" type="box" pos="21.16 11.18 3.95" size="0.035 0.034 1.24" material="ip_curb" class="ip_vis"/>
+
+    <!-- Tank farm collars, drain headers and service apron -->
+    <geom name="collar_0_0" type="cylinder" pos="6.6 -8.4 0.48" size="1.118 0.035" material="ip_steel" class="ip_vis"/>
+    <geom name="collar_0_1" type="cylinder" pos="6.6 -8.4 2.25" size="1.118 0.035" material="ip_steel" class="ip_vis"/>
+    <geom name="collar_0_2" type="cylinder" pos="6.6 -8.4 3.69" size="1.118 0.035" material="ip_steel" class="ip_vis"/>
+    <geom name="valve_0" type="cylinder" pos="6.6 -9.7 1.17" size="0.082 1.12" material="ip_pipe_blue" class="ip_col"/>
+    <geom name="feed_0" type="box" pos="6.6 -9.36 2.3" size="0.08 0.42 0.08" material="ip_pipe_blue" class="ip_col"/>
+    <geom name="collar_1_0" type="cylinder" pos="9.4 -8.4 0.48" size="1.118 0.035" material="ip_steel" class="ip_vis"/>
+    <geom name="collar_1_1" type="cylinder" pos="9.4 -8.4 2.25" size="1.118 0.035" material="ip_steel" class="ip_vis"/>
+    <geom name="collar_1_2" type="cylinder" pos="9.4 -8.4 3.69" size="1.118 0.035" material="ip_steel" class="ip_vis"/>
+    <geom name="valve_1" type="cylinder" pos="9.4 -9.7 1.17" size="0.082 1.12" material="ip_pipe_blue" class="ip_col"/>
+    <geom name="feed_1" type="box" pos="9.4 -9.36 2.3" size="0.08 0.42 0.08" material="ip_pipe_blue" class="ip_col"/>
+    <geom name="collar_2_0" type="cylinder" pos="12.2 -8.4 0.48" size="0.998 0.035" material="ip_steel" class="ip_vis"/>
+    <geom name="collar_2_1" type="cylinder" pos="12.2 -8.4 2.25" size="0.998 0.035" material="ip_steel" class="ip_vis"/>
+    <geom name="collar_2_2" type="cylinder" pos="12.2 -8.4 3.69" size="0.998 0.035" material="ip_steel" class="ip_vis"/>
+    <geom name="valve_2" type="cylinder" pos="12.2 -9.7 1.17" size="0.082 1.12" material="ip_pipe_blue" class="ip_col"/>
+    <geom name="feed_2" type="box" pos="12.2 -9.36 2.3" size="0.08 0.42 0.08" material="ip_pipe_blue" class="ip_col"/>
+    <geom name="apron" type="box" pos="25.7 -9.6 0.014" size="5.85 6.47 0.012" material="ip_concrete" class="ip_vis"/>
+    <geom name="apron_n" type="box" pos="9 9 0.014" size="5.35 5.86 0.012" material="ip_concrete" class="ip_vis"/>
+    <geom name="crosswalk_0" type="box" pos="20.6 -2.4 0.014" size="0.67 0.152 0.003" material="ip_white" class="ip_vis"/>
+    <geom name="crosswalk_1" type="box" pos="20.6 -1.8 0.014" size="0.67 0.152 0.003" material="ip_white" class="ip_vis"/>
+    <geom name="crosswalk_2" type="box" pos="20.6 -1.2 0.014" size="0.67 0.152 0.003" material="ip_white" class="ip_vis"/>
+    <geom name="crosswalk_3" type="box" pos="20.6 -0.6 0.014" size="0.67 0.152 0.003" material="ip_white" class="ip_vis"/>
+    <geom name="crosswalk_4" type="box" pos="20.6 0 0.014" size="0.67 0.152 0.003" material="ip_white" class="ip_vis"/>
+    <geom name="crosswalk_5" type="box" pos="20.6 0.6 0.014" size="0.67 0.152 0.003" material="ip_white" class="ip_vis"/>
+    <geom name="crosswalk_6" type="box" pos="20.6 1.2 0.014" size="0.67 0.152 0.003" material="ip_white" class="ip_vis"/>
+    <geom name="crosswalk_7" type="box" pos="20.6 1.8 0.014" size="0.67 0.152 0.003" material="ip_white" class="ip_vis"/>
+    <geom name="crosswalk_8" type="box" pos="20.6 2.4 0.014" size="0.67 0.152 0.003" material="ip_white" class="ip_vis"/>
+    <geom name="parking_0" type="box" pos="22.2 -4.78 0.034" size="0.042 1.31 0.006" material="ip_white" class="ip_vis"/>
+    <geom name="parking_1" type="box" pos="23.98 -4.78 0.034" size="0.042 1.31 0.006" material="ip_white" class="ip_vis"/>
+    <geom name="parking_2" type="box" pos="25.76 -4.78 0.034" size="0.042 1.31 0.006" material="ip_white" class="ip_vis"/>
+    <geom name="parking_3" type="box" pos="27.54 -4.78 0.034" size="0.042 1.31 0.006" material="ip_white" class="ip_vis"/>
+    <geom name="parking_4" type="box" pos="29.32 -4.78 0.034" size="0.042 1.31 0.006" material="ip_white" class="ip_vis"/>
+    <geom name="parking_5" type="box" pos="31.1 -4.78 0.034" size="0.042 1.31 0.006" material="ip_white" class="ip_vis"/>
+
+    <!-- Service van in the marked parking area -->
+    <geom name="van" type="box" pos="26.65 -4.75 0.85" size="0.725 1.48 0.59" material="ip_white" class="ip_col"/>
+    <geom name="van_cab" type="box" pos="26.65 -4.28 1.56" size="0.68 0.88 0.32" material="ip_glass" class="ip_col"/>
+    <geom name="van_roof" type="box" pos="26.65 -4.29 1.92" size="0.72 0.94 0.06" material="ip_white" class="ip_col"/>
+    <geom name="wheel_0_0" type="cylinder" pos="25.96 -5.67 0.34" size="0.32 0.115" material="ip_rubber" class="ip_col" euler="0 90 0"/>
+    <geom name="van_lamp_0_0" type="box" pos="26.15 -6.24 0.91" size="0.15 0.034 0.07" material="ip_yellow" class="ip_vis"/>
+    <geom name="wheel_0_1" type="cylinder" pos="27.34 -5.67 0.34" size="0.32 0.115" material="ip_rubber" class="ip_col" euler="0 90 0"/>
+    <geom name="van_lamp_0_1" type="box" pos="27.15 -6.24 0.91" size="0.15 0.034 0.07" material="ip_yellow" class="ip_vis"/>
+    <geom name="wheel_1_0" type="cylinder" pos="25.96 -3.83 0.34" size="0.32 0.115" material="ip_rubber" class="ip_col" euler="0 90 0"/>
+    <geom name="van_lamp_1_0" type="box" pos="26.15 -3.26 0.91" size="0.15 0.034 0.07" material="ip_yellow" class="ip_vis"/>
+    <geom name="wheel_1_1" type="cylinder" pos="27.34 -3.83 0.34" size="0.32 0.115" material="ip_rubber" class="ip_col" euler="0 90 0"/>
+    <geom name="van_lamp_1_1" type="box" pos="27.15 -3.26 0.91" size="0.15 0.034 0.07" material="ip_yellow" class="ip_vis"/>
+
+    <!-- Perimeter fence, boundary planting and distant factory skyline -->
+    <geom name="fence_0" type="box" pos="15 -16.8 0.91" size="21 0.08 0.91" material="ip_steel" class="ip_col"/>
+    <geom name="fencepost_0_0" type="box" pos="-6 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_1" type="box" pos="-3 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_2" type="box" pos="0 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_3" type="box" pos="3 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_4" type="box" pos="6 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_5" type="box" pos="9 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_6" type="box" pos="12 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_7" type="box" pos="15 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_8" type="box" pos="18 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_9" type="box" pos="21 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_10" type="box" pos="24 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_11" type="box" pos="27 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_12" type="box" pos="30 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_13" type="box" pos="33 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_0_14" type="box" pos="36 -16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="border_trunk_0_0" type="cylinder" pos="-6 -19.32 1.475" size="0.17 1.475" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_0_0" type="ellipsoid" pos="-6 -19.32 2.95" size="1.9 1.8 2.3305" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="border_trunk_0_1" type="cylinder" pos="-0.1 -19.32 1.66" size="0.17 1.66" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_0_1" type="ellipsoid" pos="-0.1 -19.32 3.32" size="1.9 1.8 2.6228" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="border_trunk_0_2" type="cylinder" pos="5.8 -19.32 1.845" size="0.17 1.845" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_0_2" type="ellipsoid" pos="5.8 -19.32 3.69" size="1.9 1.8 2.9151" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="border_trunk_0_3" type="cylinder" pos="11.7 -19.32 1.475" size="0.17 1.475" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_0_3" type="ellipsoid" pos="11.7 -19.32 2.95" size="1.9 1.8 2.3305" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="border_trunk_0_4" type="cylinder" pos="17.6 -19.32 1.66" size="0.17 1.66" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_0_4" type="ellipsoid" pos="17.6 -19.32 3.32" size="1.9 1.8 2.6228" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="border_trunk_0_5" type="cylinder" pos="23.5 -19.32 1.845" size="0.17 1.845" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_0_5" type="ellipsoid" pos="23.5 -19.32 3.69" size="1.9 1.8 2.9151" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="border_trunk_0_6" type="cylinder" pos="29.4 -19.32 1.475" size="0.17 1.475" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_0_6" type="ellipsoid" pos="29.4 -19.32 2.95" size="1.9 1.8 2.3305" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="border_trunk_0_7" type="cylinder" pos="35.3 -19.32 1.66" size="0.17 1.66" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_0_7" type="ellipsoid" pos="35.3 -19.32 3.32" size="1.9 1.8 2.6228" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="fence_1" type="box" pos="15 16.8 0.91" size="21 0.08 0.91" material="ip_steel" class="ip_col"/>
+    <geom name="fencepost_1_0" type="box" pos="-6 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_1" type="box" pos="-3 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_2" type="box" pos="0 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_3" type="box" pos="3 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_4" type="box" pos="6 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_5" type="box" pos="9 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_6" type="box" pos="12 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_7" type="box" pos="15 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_8" type="box" pos="18 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_9" type="box" pos="21 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_10" type="box" pos="24 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_11" type="box" pos="27 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_12" type="box" pos="30 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_13" type="box" pos="33 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="fencepost_1_14" type="box" pos="36 16.8 1.03" size="0.065 0.14 1.03" material="ip_curb" class="ip_col"/>
+    <geom name="border_trunk_1_0" type="cylinder" pos="-6 19.32 1.66" size="0.17 1.66" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_1_0" type="ellipsoid" pos="-6 19.32 3.32" size="1.9 1.8 2.6228" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="border_trunk_1_1" type="cylinder" pos="-0.1 19.32 1.845" size="0.17 1.845" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_1_1" type="ellipsoid" pos="-0.1 19.32 3.69" size="1.9 1.8 2.9151" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="border_trunk_1_2" type="cylinder" pos="5.8 19.32 1.475" size="0.17 1.475" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_1_2" type="ellipsoid" pos="5.8 19.32 2.95" size="1.9 1.8 2.3305" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="border_trunk_1_3" type="cylinder" pos="11.7 19.32 1.66" size="0.17 1.66" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_1_3" type="ellipsoid" pos="11.7 19.32 3.32" size="1.9 1.8 2.6228" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="border_trunk_1_4" type="cylinder" pos="17.6 19.32 1.845" size="0.17 1.845" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_1_4" type="ellipsoid" pos="17.6 19.32 3.69" size="1.9 1.8 2.9151" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="border_trunk_1_5" type="cylinder" pos="23.5 19.32 1.475" size="0.17 1.475" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_1_5" type="ellipsoid" pos="23.5 19.32 2.95" size="1.9 1.8 2.3305" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="border_trunk_1_6" type="cylinder" pos="29.4 19.32 1.66" size="0.17 1.66" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_1_6" type="ellipsoid" pos="29.4 19.32 3.32" size="1.9 1.8 2.6228" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="border_trunk_1_7" type="cylinder" pos="35.3 19.32 1.845" size="0.17 1.845" material="ip_trunk" class="ip_col"/>
+    <geom name="border_tree_1_7" type="ellipsoid" pos="35.3 19.32 3.69" size="1.9 1.8 2.9151" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="distant_hall_0" type="box" pos="51 -36 3.3" size="4.2 4.35 3.3" material="ip_bldg_wall" class="ip_col"/>
+    <geom name="far_glass_0" type="box" pos="46.79 -36 5.3" size="0.02 4.23 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_return_0" type="box" pos="51 -31.64 5.3" size="4.1 0.02 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_bay_0" type="box" pos="46.79 -37.8 1.85" size="0.02 1.62 1.85" material="ip_door" class="ip_vis"/>
+    <geom name="far_lintel_0" type="box" pos="46.78 -36 4.02" size="0.03 4.35 0.16" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="far_entry_0" type="box" pos="46.79 -33.65 1.25" size="0.02 0.84 1.25" material="ip_glass" class="ip_vis"/>
+    <geom name="distant_roof_0" type="box" pos="51 -36 6.76" size="4.32 4.42 0.16" material="ip_bldg_roof" class="ip_col"/>
+    <geom name="distant_hall_1" type="box" pos="57 -27 4.21" size="4.2 4.35 4.21" material="ip_bldg_wall" class="ip_col"/>
+    <geom name="far_glass_1" type="box" pos="52.79 -27 7.12" size="0.02 4.23 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_return_1" type="box" pos="57 -22.64 7.12" size="4.1 0.02 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_bay_1" type="box" pos="52.79 -28.8 1.85" size="0.02 1.62 1.85" material="ip_door" class="ip_vis"/>
+    <geom name="far_lintel_1" type="box" pos="52.78 -27 4.02" size="0.03 4.35 0.16" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="far_entry_1" type="box" pos="52.79 -24.65 1.25" size="0.02 0.84 1.25" material="ip_glass" class="ip_vis"/>
+    <geom name="distant_roof_1" type="box" pos="57 -27 8.58" size="4.32 4.42 0.16" material="ip_bldg_roof" class="ip_col"/>
+    <geom name="distant_hall_2" type="box" pos="63 -18 5.12" size="4.2 4.35 5.12" material="ip_bldg_wall" class="ip_col"/>
+    <geom name="far_glass_2" type="box" pos="58.79 -18 8.94" size="0.02 4.23 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_return_2" type="box" pos="63 -13.64 8.94" size="4.1 0.02 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_bay_2" type="box" pos="58.79 -19.8 1.85" size="0.02 1.62 1.85" material="ip_door" class="ip_vis"/>
+    <geom name="far_lintel_2" type="box" pos="58.78 -18 4.02" size="0.03 4.35 0.16" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="far_entry_2" type="box" pos="58.79 -15.65 1.25" size="0.02 0.84 1.25" material="ip_glass" class="ip_vis"/>
+    <geom name="distant_roof_2" type="box" pos="63 -18 10.4" size="4.32 4.42 0.16" material="ip_bldg_roof" class="ip_col"/>
+    <geom name="distant_hall_3" type="box" pos="51 -9 6.03" size="4.2 4.35 6.03" material="ip_bldg_wall" class="ip_col"/>
+    <geom name="far_glass_3" type="box" pos="46.79 -9 10.76" size="0.02 4.23 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_return_3" type="box" pos="51 -4.64 10.76" size="4.1 0.02 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_bay_3" type="box" pos="46.79 -10.8 1.85" size="0.02 1.62 1.85" material="ip_door" class="ip_vis"/>
+    <geom name="far_lintel_3" type="box" pos="46.78 -9 4.02" size="0.03 4.35 0.16" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="far_entry_3" type="box" pos="46.79 -6.65 1.25" size="0.02 0.84 1.25" material="ip_glass" class="ip_vis"/>
+    <geom name="distant_roof_3" type="box" pos="51 -9 12.22" size="4.32 4.42 0.16" material="ip_bldg_roof" class="ip_col"/>
+    <geom name="distant_hall_4" type="box" pos="57 0 3.3" size="4.2 4.35 3.3" material="ip_bldg_wall" class="ip_col"/>
+    <geom name="far_glass_4" type="box" pos="52.79 0 5.3" size="0.02 4.23 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_return_4" type="box" pos="57 4.36 5.3" size="4.1 0.02 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_bay_4" type="box" pos="52.79 -1.8 1.85" size="0.02 1.62 1.85" material="ip_door" class="ip_vis"/>
+    <geom name="far_lintel_4" type="box" pos="52.78 0 4.02" size="0.03 4.35 0.16" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="far_entry_4" type="box" pos="52.79 2.35 1.25" size="0.02 0.84 1.25" material="ip_glass" class="ip_vis"/>
+    <geom name="distant_roof_4" type="box" pos="57 0 6.76" size="4.32 4.42 0.16" material="ip_bldg_roof" class="ip_col"/>
+    <geom name="distant_hall_5" type="box" pos="63 9 4.21" size="4.2 4.35 4.21" material="ip_bldg_wall" class="ip_col"/>
+    <geom name="far_glass_5" type="box" pos="58.79 9 7.12" size="0.02 4.23 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_return_5" type="box" pos="63 13.36 7.12" size="4.1 0.02 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_bay_5" type="box" pos="58.79 7.2 1.85" size="0.02 1.62 1.85" material="ip_door" class="ip_vis"/>
+    <geom name="far_lintel_5" type="box" pos="58.78 9 4.02" size="0.03 4.35 0.16" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="far_entry_5" type="box" pos="58.79 11.35 1.25" size="0.02 0.84 1.25" material="ip_glass" class="ip_vis"/>
+    <geom name="distant_roof_5" type="box" pos="63 9 8.58" size="4.32 4.42 0.16" material="ip_bldg_roof" class="ip_col"/>
+    <geom name="distant_hall_6" type="box" pos="51 18 5.12" size="4.2 4.35 5.12" material="ip_bldg_wall" class="ip_col"/>
+    <geom name="far_glass_6" type="box" pos="46.79 18 8.94" size="0.02 4.23 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_return_6" type="box" pos="51 22.36 8.94" size="4.1 0.02 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_bay_6" type="box" pos="46.79 16.2 1.85" size="0.02 1.62 1.85" material="ip_door" class="ip_vis"/>
+    <geom name="far_lintel_6" type="box" pos="46.78 18 4.02" size="0.03 4.35 0.16" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="far_entry_6" type="box" pos="46.79 20.35 1.25" size="0.02 0.84 1.25" material="ip_glass" class="ip_vis"/>
+    <geom name="distant_roof_6" type="box" pos="51 18 10.4" size="4.32 4.42 0.16" material="ip_bldg_roof" class="ip_col"/>
+    <geom name="distant_hall_7" type="box" pos="57 27 6.03" size="4.2 4.35 6.03" material="ip_bldg_wall" class="ip_col"/>
+    <geom name="far_glass_7" type="box" pos="52.79 27 10.76" size="0.02 4.23 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_return_7" type="box" pos="57 31.36 10.76" size="4.1 0.02 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_bay_7" type="box" pos="52.79 25.2 1.85" size="0.02 1.62 1.85" material="ip_door" class="ip_vis"/>
+    <geom name="far_lintel_7" type="box" pos="52.78 27 4.02" size="0.03 4.35 0.16" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="far_entry_7" type="box" pos="52.79 29.35 1.25" size="0.02 0.84 1.25" material="ip_glass" class="ip_vis"/>
+    <geom name="distant_roof_7" type="box" pos="57 27 12.22" size="4.32 4.42 0.16" material="ip_bldg_roof" class="ip_col"/>
+    <geom name="distant_hall_8" type="box" pos="63 36 3.3" size="4.2 4.35 3.3" material="ip_bldg_wall" class="ip_col"/>
+    <geom name="far_glass_8" type="box" pos="58.79 36 5.3" size="0.02 4.23 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_return_8" type="box" pos="63 40.36 5.3" size="4.1 0.02 0.52" material="ip_glass" class="ip_vis"/>
+    <geom name="far_bay_8" type="box" pos="58.79 34.2 1.85" size="0.02 1.62 1.85" material="ip_door" class="ip_vis"/>
+    <geom name="far_lintel_8" type="box" pos="58.78 36 4.02" size="0.03 4.35 0.16" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="far_entry_8" type="box" pos="58.79 38.35 1.25" size="0.02 0.84 1.25" material="ip_glass" class="ip_vis"/>
+    <geom name="distant_roof_8" type="box" pos="63 36 6.76" size="4.32 4.42 0.16" material="ip_bldg_roof" class="ip_col"/>
   </worldbody>
 </mujoco>

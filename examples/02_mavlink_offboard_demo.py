@@ -6,8 +6,8 @@
   3. Real PX4 Flight Controller (e.g. `--url /dev/ttyTHS1` or `COM3`)
 
 Hover thrust for CTBR is automatically queried from the flight controller via standard
-MAVLink `PARAM_REQUEST_READ("MPC_THR_HOVER")` (supporting X500, Iris, and custom airframes),
-or can be explicitly overridden via `--hover-thrust <float>` or `--airframe <x500|iris>`.
+MAVLink `PARAM_REQUEST_READ("MPC_THR_HOVER")` (supporting all five simulated presets and custom airframes),
+or can be explicitly overridden via `--hover-thrust <float>` or `--airframe <model>`.
 
 Strict closed-loop verification (zero false-positive passes):
   - Filters ALL telemetry strictly by target `(srcSystem, srcComponent)` so stray systems cannot interfere.
@@ -31,6 +31,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import time
 from typing import List, Optional, Tuple
@@ -56,10 +57,16 @@ CLIMB_MIN_STABLE_SAMPLES = 5
 POS_FRESH_TIMEOUT_S      = 0.50
 HB_FRESH_TIMEOUT_S       = 1.50
 
-# Analytical fallback normalized hover thrusts at THR_MDL_FAC = 1.0
+# This standalone script also runs without heavenjo installed. Tests compare
+# every preset to the Rust thrust mapper, including non-quadratic motors.
+DEMO_CEILING_M = 2.5  # local NED altitude for this 1.5 m demonstration
+
 AIRFRAME_FALLBACK_HOVER = {
     "x500": 0.531068,
     "iris": 0.493852,
+    "px4vision": 0.528306,
+    "typhoon_h480": 0.192230,
+    "qav250": 0.302358,
 }
 
 
@@ -138,6 +145,12 @@ def _is_strictly_newer_u64(ts: int, prev: Optional[int]) -> bool:
     return ts > prev
 
 
+def check_altitude(conn, state: dict, altitude: float) -> None:
+    # Check every fresh sample, including transient peaks within one receive batch.
+    if not math.isfinite(altitude) or altitude > DEMO_CEILING_M:
+        abort_safely(conn, state, f"Altitude {altitude:.2f} m outside demo limit {DEMO_CEILING_M:.2f} m.")
+
+
 def drain_state(conn, state: dict) -> List[Tuple[str, float, float, float]]:
     """Drain bounded MAVLink batch strictly from target (sys, comp).
 
@@ -176,6 +189,7 @@ def drain_state(conn, state: dict) -> List[Tuple[str, float, float, float]]:
             state["last_lpn_boot_ms"] = boot_ms
             veh_t_s = state["lpn_unwrapped_ms"] * 1e-3
             pos = (float(msg.x), float(msg.y), float(msg.z))
+            check_altitude(conn, state, -pos[2])
             state["pos"] = pos
             state["pos_seq"] += 1
             state["last_pos_t"] = now
@@ -189,6 +203,7 @@ def drain_state(conn, state: dict) -> List[Tuple[str, float, float, float]]:
             state["last_odom_usec"] = t_usec
             veh_t_s = t_usec * 1e-6
             pos = (float(msg.x), float(msg.y), float(msg.z))
+            check_altitude(conn, state, -pos[2])
             state["pos"] = pos
             state["pos_seq"] += 1
             state["last_pos_t"] = now
@@ -245,8 +260,9 @@ def query_px4_param(conn, target_sys: int, target_comp: int, name: str, timeout_
 def main() -> None:
     parser = argparse.ArgumentParser(description="HeavenJo pure-pymavlink offboard demo")
     parser.add_argument("--url", default="udpin:0.0.0.0:14540", help="MAVLink endpoint (UDP or serial)")
-    parser.add_argument("--airframe", default="x500", help="Fallback airframe preset if MPC_THR_HOVER query unavailable")
-    parser.add_argument("--hover-thrust", type=float, default=None, help="Explicit normalized CTBR hover thrust override [0..1]")
+    parser.add_argument("--airframe", help="Simulation fallback if MPC_THR_HOVER is unavailable: " +
+                        ", ".join(AIRFRAME_FALLBACK_HOVER))
+    parser.add_argument("--hover-thrust", type=float, default=None, help="Explicit normalized CTBR hover thrust override [0.1..0.9]")
     parser.add_argument("--target-system", type=int, default=0, help="Expected MAVLink target system ID (0 = auto from first vehicle heartbeat)")
     args = parser.parse_args()
 
@@ -278,7 +294,10 @@ def main() -> None:
 
     # Resolve calibrated normalized hover thrust for CTBR
     if args.hover_thrust is not None:
-        hover_thrust = max(0.1, min(0.9, float(args.hover_thrust)))
+        if not 0.1 <= args.hover_thrust <= 0.9:
+            conn.close()
+            raise SystemExit("Invalid --hover-thrust, expected a value in [0.1, 0.9].")
+        hover_thrust = args.hover_thrust
         hover_src = "CLI --hover-thrust"
     else:
         queried = query_px4_param(conn, target_sys, target_comp, "MPC_THR_HOVER", timeout_s=1.5)
@@ -286,8 +305,12 @@ def main() -> None:
             hover_thrust = queried
             hover_src = "MAVLink MPC_THR_HOVER"
         else:
-            hover_thrust = AIRFRAME_FALLBACK_HOVER.get(args.airframe.lower().strip(), 0.531068)
-            hover_src = f"preset({args.airframe})"
+            model = (args.airframe or "").strip().lower()
+            if model not in AIRFRAME_FALLBACK_HOVER:
+                conn.close()
+                raise SystemExit("No usable MPC_THR_HOVER or known --airframe. Aborting before arming.")
+            hover_thrust = AIRFRAME_FALLBACK_HOVER[model]
+            hover_src = f"preset({model})"
     print(f"[pymavlink] Calibrated CTBR hover thrust = {hover_thrust:.4f} (source: {hover_src})", flush=True)
 
     t0 = time.monotonic()
@@ -477,6 +500,7 @@ def main() -> None:
 
     # 6. Switch to HOLD mode and wait for a NEW HEARTBEAT received strictly AFTER the request
     hb_seq_before_hold = state["hb_seq"]
+    pos_seq_before_hold = state["pos_seq"]
     hold_deadline = time.monotonic() + 3.0
     last_hold_req = 0.0
     hold_ok = False
@@ -487,6 +511,10 @@ def main() -> None:
         drain_state(conn, state)
         if (
             state["hb_seq"] > hb_seq_before_hold
+            and state["pos_seq"] > pos_seq_before_hold
+            and time.monotonic() - state["last_pos_t"] <= POS_FRESH_TIMEOUT_S
+            and -state["pos"][2] >= CLIMB_TARGET_ALT_M
+            and state["armed"]
             and state["main_mode"] == PX4_MAIN_AUTO
             and state["sub_mode"] == PX4_SUB_LOITER
         ):
@@ -497,7 +525,7 @@ def main() -> None:
     conn.close()
     if not hold_ok:
         raise SystemExit(
-            f"[pymavlink] Failed: fresh HOLD (AUTO/LOITER) HEARTBEAT not confirmed within 3s "
+            f"[pymavlink] Failed: armed HOLD and fresh in-range position not confirmed within 3s "
             f"(hb_delta={state['hb_seq'] - hb_seq_before_hold}, "
             f"main_mode={state['main_mode']}, sub_mode={state['sub_mode']})."
         )

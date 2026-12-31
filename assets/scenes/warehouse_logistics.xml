@@ -16,14 +16,14 @@
   <visual>
     <global offwidth="2560" offheight="1600"/>
     <quality shadowsize="4096"/>
-    <headlight ambient="0.32 0.33 0.35" diffuse="0.40 0.40 0.42" specular="0.15 0.15 0.16"/>
+    <headlight ambient="0.47 0.49 0.53" diffuse="0.30 0.30 0.32" specular="0.15 0.15 0.16"/>
     <map znear="0.003" zfar="80"/>
   </visual>
 
   <asset>
     <texture name="wh_sky" type="skybox" builtin="gradient" rgb1="0.22 0.24 0.27" rgb2="0.14 0.15 0.18" width="512" height="512"/>
-    <texture name="wh_floor_tex" type="2d" builtin="checker" rgb1="0.42 0.44 0.46" rgb2="0.39 0.41 0.43" width="512" height="512" mark="edge" markrgb="0.34 0.36 0.38"/>
-    <material name="wh_floor_mat" texture="wh_floor_tex" texrepeat="16 10" texuniform="true" reflectance="0.10" specular="0.25" shininess="0.35"/>
+    <texture name="wh_floor_tex" type="2d" file="textures/epoxy.png"/>
+    <material name="wh_floor_mat" texture="wh_floor_tex" texrepeat="0.23 0.23" texuniform="true" reflectance="0.025" specular="0.25" shininess="0.35"/>
 
     <material name="wh_wall" rgba="0.76 0.77 0.75 1" specular="0.08" shininess="0.15"/>
     <material name="wh_wall_dado" rgba="0.32 0.35 0.39 1" specular="0.12" shininess="0.20"/>
@@ -51,6 +51,16 @@
     <material name="wh_crate_olive" rgba="0.36 0.42 0.30 1" specular="0.10" shininess="0.15"/>
     <material name="wh_drum_red" rgba="0.74 0.18 0.16 1" specular="0.45" shininess="0.55"/>
     <material name="wh_goal_mat" rgba="0.08 0.88 0.42 0.55" emission="0.45"/>
+    <texture name="wh_dispatch_map" type="2d" file="textures/dispatch.png"/>
+    <material name="wh_dispatch" rgba="1 1 1 1" texture="wh_dispatch_map" emission="0.22"/>
+    <texture name="wh_clearance_map" type="2d" file="textures/clearance.png"/>
+    <material name="wh_clearance" rgba="1 1 1 1" texture="wh_clearance_map" emission="0.22"/>
+    <texture name="wh_bay_map" type="2d" file="textures/bay.png"/>
+    <material name="wh_bay" rgba="1 1 1 1" texture="wh_bay_map" emission="0.22"/>
+    <material name="wh_skyglass" rgba="0.58 0.77 0.88 1" emission="0.44"/>
+    <material name="wh_kraft" rgba="0.67 0.47 0.31 1" />
+    <material name="wh_tape" rgba="0.91 0.73 0.49 1" />
+    <material name="wh_band" rgba="0.05 0.38 0.37 1" />
   </asset>
 
   <default>
@@ -64,12 +74,14 @@
 
   <worldbody>
     <!-- High-bay warehouse overhead lighting -->
-    <light name="wh_key_1" pos="6.0 0.0 7.6" dir="0.1 0.0 -1.0" diffuse="0.85 0.86 0.88" specular="0.28 0.28 0.28" castshadow="true"/>
-    <light name="wh_key_2" pos="16.0 0.0 7.6" dir="0.0 0.0 -1.0" diffuse="0.85 0.86 0.88" specular="0.28 0.28 0.28" castshadow="true"/>
+    <light name="wh_key_1" pos="6.0 0.0 7.6" dir="0.1 0.0 -1.0" diffuse="0.77 0.78 0.79" specular="0.28 0.28 0.28" castshadow="true"/>
+    <light name="wh_key_2" pos="16.0 0.0 7.6" dir="0.0 0.0 -1.0" diffuse="0.77 0.78 0.79" specular="0.28 0.28 0.28" castshadow="true"/>
     <light name="wh_key_3" pos="25.0 0.0 7.6" dir="-0.1 0.0 -1.0" diffuse="0.78 0.80 0.82" specular="0.22 0.22 0.22" castshadow="false"/>
 
+    <light name="wh_window_fill" directional="true" pos="12 8 8" dir="0.25 -0.8 -0.6" diffuse="0.28 0.31 0.36" specular="0.10 0.10 0.12" castshadow="false"/>
+
     <!-- Overview isometric cutaway camera centered on the warehouse interior (target 14.0, 1.0, 2.0) -->
-    <camera name="overview_cam" pos="4.0 -18.5 11.2" xyaxes="0.8898 -0.4563 0.0000 0.1766 0.3444 0.9220" fovy="52"/>
+    <camera name="overview_cam" pos="2.5 -20.5 13.1" xyaxes="0.8898 -0.4563 0.0000 0.206 0.402 0.892" fovy="52"/>
 
     <!-- Floor (32m x 20m epoxy concrete slab) -->
     <geom name="floor" type="plane" pos="14.0 0.0 0.0" size="18.0 12.0 0.1" material="wh_floor_mat" class="wh_col"/>
@@ -94,10 +106,10 @@
     <geom name="truss_2" type="box" pos="11.0 0.0 7.85" size="0.14 10.0 0.18" material="wh_steel_dark" group="1" class="wh_col"/>
     <geom name="truss_3" type="box" pos="18.0 0.0 7.85" size="0.14 10.0 0.18" material="wh_steel_dark" group="1" class="wh_col"/>
     <geom name="truss_4" type="box" pos="25.0 0.0 7.85" size="0.14 10.0 0.18" material="wh_steel_dark" group="1" class="wh_col"/>
-    <geom name="led_bay_1" type="box" pos="4.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_vis"/>
-    <geom name="led_bay_2" type="box" pos="11.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_vis"/>
-    <geom name="led_bay_3" type="box" pos="18.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_vis"/>
-    <geom name="led_bay_4" type="box" pos="25.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_vis"/>
+    <geom name="led_bay_1" type="box" pos="4.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_col"/>
+    <geom name="led_bay_2" type="box" pos="11.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_col"/>
+    <geom name="led_bay_3" type="box" pos="18.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_col"/>
+    <geom name="led_bay_4" type="box" pos="25.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_col"/>
 
     <!-- ==================== FLOOR SAFETY MARKINGS & LANES (Visual decals z=0.004) ==================== -->
     <!-- Main central forklift aisle boundary lines (y = +-2.15m) -->
@@ -296,5 +308,285 @@
       <geom name="goal_sphere" type="sphere" size="0.42" material="wh_goal_mat" class="wh_vis"/>
       <geom name="goal_ring" type="cylinder" size="0.62 0.025" pos="0 0 -0.5" material="wh_goal_mat" class="wh_vis"/>
     </body>
+
+    <!-- Clerestory glazing, structure and dispatch shutters -->
+    <geom name="window_0" type="box" pos="0 9.96 6.72" size="1.82 0.035 0.74" material="wh_skyglass" class="wh_vis"/>
+    <geom name="mullion_0" type="box" pos="0 9.91 6.72" size="0.035 0.025 0.76" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="stanchion_0" type="box" pos="1.97 9.85 4.15" size="0.1 0.15 4.15" material="wh_steel_dark" class="wh_col"/>
+    <geom name="window_1" type="box" pos="4 9.96 6.72" size="1.82 0.035 0.74" material="wh_skyglass" class="wh_vis"/>
+    <geom name="mullion_1" type="box" pos="4 9.91 6.72" size="0.035 0.025 0.76" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="stanchion_1" type="box" pos="5.97 9.85 4.15" size="0.1 0.15 4.15" material="wh_steel_dark" class="wh_col"/>
+    <geom name="window_2" type="box" pos="8 9.96 6.72" size="1.82 0.035 0.74" material="wh_skyglass" class="wh_vis"/>
+    <geom name="mullion_2" type="box" pos="8 9.91 6.72" size="0.035 0.025 0.76" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="stanchion_2" type="box" pos="9.97 9.85 4.15" size="0.1 0.15 4.15" material="wh_steel_dark" class="wh_col"/>
+    <geom name="window_3" type="box" pos="12 9.96 6.72" size="1.82 0.035 0.74" material="wh_skyglass" class="wh_vis"/>
+    <geom name="mullion_3" type="box" pos="12 9.91 6.72" size="0.035 0.025 0.76" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="stanchion_3" type="box" pos="13.97 9.85 4.15" size="0.1 0.15 4.15" material="wh_steel_dark" class="wh_col"/>
+    <geom name="window_4" type="box" pos="16 9.96 6.72" size="1.82 0.035 0.74" material="wh_skyglass" class="wh_vis"/>
+    <geom name="mullion_4" type="box" pos="16 9.91 6.72" size="0.035 0.025 0.76" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="stanchion_4" type="box" pos="17.97 9.85 4.15" size="0.1 0.15 4.15" material="wh_steel_dark" class="wh_col"/>
+    <geom name="window_5" type="box" pos="20 9.96 6.72" size="1.82 0.035 0.74" material="wh_skyglass" class="wh_vis"/>
+    <geom name="mullion_5" type="box" pos="20 9.91 6.72" size="0.035 0.025 0.76" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="stanchion_5" type="box" pos="21.97 9.85 4.15" size="0.1 0.15 4.15" material="wh_steel_dark" class="wh_col"/>
+    <geom name="window_6" type="box" pos="24 9.96 6.72" size="1.82 0.035 0.74" material="wh_skyglass" class="wh_vis"/>
+    <geom name="mullion_6" type="box" pos="24 9.91 6.72" size="0.035 0.025 0.76" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="stanchion_6" type="box" pos="25.97 9.85 4.15" size="0.1 0.15 4.15" material="wh_steel_dark" class="wh_col"/>
+    <geom name="window_7" type="box" pos="28 9.96 6.72" size="1.82 0.035 0.74" material="wh_skyglass" class="wh_vis"/>
+    <geom name="mullion_7" type="box" pos="28 9.91 6.72" size="0.035 0.025 0.76" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="stanchion_7" type="box" pos="29.97 9.85 4.15" size="0.1 0.15 4.15" material="wh_steel_dark" class="wh_col"/>
+    <geom name="dispatch_0" type="box" pos="29.94 -5.8 2.18" size="0.06 2.04 2.18" material="wh_dock_door" class="wh_vis"/>
+    <geom name="slat_0_0" type="box" pos="29.867 -5.8 0.5" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_0_1" type="box" pos="29.867 -5.8 1.02" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_0_2" type="box" pos="29.867 -5.8 1.54" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_0_3" type="box" pos="29.867 -5.8 2.06" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_0_4" type="box" pos="29.867 -5.8 2.58" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_0_5" type="box" pos="29.867 -5.8 3.1" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_0_6" type="box" pos="29.867 -5.8 3.62" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_0_7" type="box" pos="29.867 -5.8 4.14" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="door_frame_0_0" type="box" pos="29.88 -7.92 2.25" size="0.12 0.095 2.25" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_0_0" type="cylinder" pos="29.33 -7.92 0.52" size="0.1 0.52" material="wh_yellow" class="wh_col"/>
+    <geom name="door_frame_0_1" type="box" pos="29.88 -3.68 2.25" size="0.12 0.095 2.25" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_0_1" type="cylinder" pos="29.33 -3.68 0.52" size="0.1 0.52" material="wh_yellow" class="wh_col"/>
+    <geom name="dispatch_1" type="box" pos="29.94 0 2.18" size="0.06 2.04 2.18" material="wh_dock_door" class="wh_vis"/>
+    <geom name="slat_1_0" type="box" pos="29.867 0 0.5" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_1_1" type="box" pos="29.867 0 1.02" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_1_2" type="box" pos="29.867 0 1.54" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_1_3" type="box" pos="29.867 0 2.06" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_1_4" type="box" pos="29.867 0 2.58" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_1_5" type="box" pos="29.867 0 3.1" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_1_6" type="box" pos="29.867 0 3.62" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_1_7" type="box" pos="29.867 0 4.14" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="door_frame_1_0" type="box" pos="29.88 -2.12 2.25" size="0.12 0.095 2.25" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_1_0" type="cylinder" pos="29.33 -2.12 0.52" size="0.1 0.52" material="wh_yellow" class="wh_col"/>
+    <geom name="door_frame_1_1" type="box" pos="29.88 2.12 2.25" size="0.12 0.095 2.25" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_1_1" type="cylinder" pos="29.33 2.12 0.52" size="0.1 0.52" material="wh_yellow" class="wh_col"/>
+    <geom name="dispatch_2" type="box" pos="29.94 5.8 2.18" size="0.06 2.04 2.18" material="wh_dock_door" class="wh_vis"/>
+    <geom name="slat_2_0" type="box" pos="29.867 5.8 0.5" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_2_1" type="box" pos="29.867 5.8 1.02" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_2_2" type="box" pos="29.867 5.8 1.54" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_2_3" type="box" pos="29.867 5.8 2.06" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_2_4" type="box" pos="29.867 5.8 2.58" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_2_5" type="box" pos="29.867 5.8 3.1" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_2_6" type="box" pos="29.867 5.8 3.62" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="slat_2_7" type="box" pos="29.867 5.8 4.14" size="0.012 2 0.018" material="wh_steel_dark" class="wh_vis"/>
+    <geom name="door_frame_2_0" type="box" pos="29.88 3.68 2.25" size="0.12 0.095 2.25" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_2_0" type="cylinder" pos="29.33 3.68 0.52" size="0.1 0.52" material="wh_yellow" class="wh_col"/>
+    <geom name="door_frame_2_1" type="box" pos="29.88 7.92 2.25" size="0.12 0.095 2.25" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_2_1" type="cylinder" pos="29.33 7.92 0.52" size="0.1 0.52" material="wh_yellow" class="wh_col"/>
+    <geom name="destination" type="box" pos="29.9 0 5.24" size="2.25 0.55 0.015" material="wh_dispatch" class="wh_vis" quat="0.5 0.5 -0.5 -0.5"/>
+    <geom name="clearance_plate" type="box" pos="15.04 0 4.35" size="0.8 0.198 0.015" material="wh_clearance" class="wh_vis" quat="0.5 0.5 -0.5 -0.5"/>
+    <geom name="warning_0_0" type="box" pos="15.04 -2.7489 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_0_1" type="box" pos="15.04 -2.5467 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_0_2" type="box" pos="15.04 -2.3444 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_0_3" type="box" pos="15.04 -2.1422 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_0_4" type="box" pos="15.04 -1.94 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_0_5" type="box" pos="15.04 -1.7378 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_0_6" type="box" pos="15.04 -1.5356 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_0_7" type="box" pos="15.04 -1.3333 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_0_8" type="box" pos="15.04 -1.1311 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_1_0" type="box" pos="15.04 1.1311 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_1_1" type="box" pos="15.04 1.3333 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_1_2" type="box" pos="15.04 1.5356 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_1_3" type="box" pos="15.04 1.7378 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_1_4" type="box" pos="15.04 1.94 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_1_5" type="box" pos="15.04 2.1422 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_1_6" type="box" pos="15.04 2.3444 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_1_7" type="box" pos="15.04 2.5467 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+    <geom name="warning_1_8" type="box" pos="15.04 2.7489 4.35" size="0.015 0.050556 0.13" material="wh_rubber" class="wh_vis" euler="25 0 0"/>
+
+    <!-- Rack protectors, end bracing and wrapped stock -->
+    <geom name="guard_foot_0_0" type="box" pos="5 -3.25 0.32" size="0.15 0.145 0.32" material="wh_yellow" class="wh_col"/>
+    <geom name="brace_0_0_0" type="capsule" fromto="5 -3.25 0.24 5 -5.15 1.59" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="brace_0_0_1" type="capsule" fromto="5 -3.25 1.59 5 -5.15 0.24" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_foot_0_1" type="box" pos="5 3.25 0.32" size="0.15 0.145 0.32" material="wh_yellow" class="wh_col"/>
+    <geom name="brace_0_1_0" type="capsule" fromto="5 3.25 0.24 5 5.15 1.59" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="brace_0_1_1" type="capsule" fromto="5 3.25 1.59 5 5.15 0.24" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_foot_1_0" type="box" pos="9 -3.25 0.32" size="0.15 0.145 0.32" material="wh_yellow" class="wh_col"/>
+    <geom name="guard_foot_1_1" type="box" pos="9 3.25 0.32" size="0.15 0.145 0.32" material="wh_yellow" class="wh_col"/>
+    <geom name="guard_foot_2_0" type="box" pos="13 -3.25 0.32" size="0.15 0.145 0.32" material="wh_yellow" class="wh_col"/>
+    <geom name="brace_2_0_0" type="capsule" fromto="13 -3.25 0.24 13 -5.15 1.59" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="brace_2_0_1" type="capsule" fromto="13 -3.25 1.59 13 -5.15 0.24" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_foot_2_1" type="box" pos="13 3.25 0.32" size="0.15 0.145 0.32" material="wh_yellow" class="wh_col"/>
+    <geom name="brace_2_1_0" type="capsule" fromto="13 3.25 0.24 13 5.15 1.59" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="brace_2_1_1" type="capsule" fromto="13 3.25 1.59 13 5.15 0.24" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_foot_3_0" type="box" pos="17.5 -3.25 0.32" size="0.15 0.145 0.32" material="wh_yellow" class="wh_col"/>
+    <geom name="brace_3_0_0" type="capsule" fromto="17.5 -3.25 0.24 17.5 -5.15 1.59" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="brace_3_0_1" type="capsule" fromto="17.5 -3.25 1.59 17.5 -5.15 0.24" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_foot_3_1" type="box" pos="17.5 3.25 0.32" size="0.15 0.145 0.32" material="wh_yellow" class="wh_col"/>
+    <geom name="brace_3_1_0" type="capsule" fromto="17.5 3.25 0.24 17.5 5.15 1.59" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="brace_3_1_1" type="capsule" fromto="17.5 3.25 1.59 17.5 5.15 0.24" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_foot_4_0" type="box" pos="22 -3.25 0.32" size="0.15 0.145 0.32" material="wh_yellow" class="wh_col"/>
+    <geom name="brace_4_0_0" type="capsule" fromto="22 -3.25 0.24 22 -5.15 1.59" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="brace_4_0_1" type="capsule" fromto="22 -3.25 1.59 22 -5.15 0.24" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="guard_foot_4_1" type="box" pos="22 3.25 0.32" size="0.15 0.145 0.32" material="wh_yellow" class="wh_col"/>
+    <geom name="brace_4_1_0" type="capsule" fromto="22 3.25 0.24 22 5.15 1.59" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="brace_4_1_1" type="capsule" fromto="22 3.25 1.59 22 5.15 0.24" size="0.035" material="wh_steel_dark" class="wh_col"/>
+    <geom name="bay_id" type="box" pos="4.89 3.55 3.68" size="0.44 0.15 0.015" material="wh_bay" class="wh_vis" quat="0.5 0.5 -0.5 -0.5"/>
+    <geom name="load_base_0" type="box" pos="8 4.2 2.9" size="0.66 0.56 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="freight_0" type="box" pos="8 4.2 3.42" size="0.62 0.54 0.44" material="wh_kraft" class="wh_col"/>
+    <geom name="load_base_2" type="box" pos="12 4.2 0.08" size="0.66 0.56 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="freight_2" type="box" pos="12 4.2 0.6" size="0.62 0.54 0.44" material="wh_crate_olive" class="wh_col"/>
+    <geom name="load_base_3" type="box" pos="10 4.2 1.5" size="0.66 0.56 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="freight_3" type="box" pos="10 4.2 2.02" size="0.62 0.54 0.44" material="wh_kraft" class="wh_col"/>
+    <geom name="freight_4" type="box" pos="12 4.2 4.66" size="0.62 0.54 0.44" material="wh_tape" class="wh_col"/>
+    <geom name="freight_5" type="box" pos="18.65 4.2 3.26" size="0.62 0.54 0.44" material="wh_crate_olive" class="wh_col"/>
+    <geom name="load_base_6" type="box" pos="20.8 4.2 0.08" size="0.66 0.56 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="freight_6" type="box" pos="20.8 4.2 0.6" size="0.62 0.54 0.44" material="wh_kraft" class="wh_col"/>
+    <geom name="load_base_7" type="box" pos="8 -4.2 0.08" size="0.66 0.56 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="freight_7" type="box" pos="8 -4.2 0.6" size="0.62 0.54 0.44" material="wh_tape" class="wh_col"/>
+    <geom name="freight_8" type="box" pos="6 -4.2 3.26" size="0.62 0.54 0.44" material="wh_crate_olive" class="wh_col"/>
+    <geom name="load_base_9" type="box" pos="10 -4.2 0.08" size="0.66 0.56 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="freight_9" type="box" pos="10 -4.2 0.6" size="0.62 0.54 0.44" material="wh_kraft" class="wh_col"/>
+    <geom name="freight_10" type="box" pos="12 -4.2 1.86" size="0.62 0.54 0.44" material="wh_tape" class="wh_col"/>
+    <geom name="load_base_11" type="box" pos="20.8 -4.2 0.08" size="0.66 0.56 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="freight_11" type="box" pos="20.8 -4.2 0.6" size="0.62 0.54 0.44" material="wh_crate_olive" class="wh_col"/>
+    <geom name="freight_12" type="box" pos="27 7 0.81" size="0.62 0.54 0.81" material="wh_kraft" class="wh_col"/>
+    <geom name="freight_13" type="box" pos="25.65 7 0.81" size="0.62 0.54 0.81" material="wh_tape" class="wh_col"/>
+    <geom name="freight_14" type="box" pos="27 -7 0.81" size="0.62 0.54 0.81" material="wh_crate_olive" class="wh_col"/>
+    <geom name="freight_15" type="box" pos="25.65 -7 0.81" size="0.62 0.54 0.81" material="wh_kraft" class="wh_col"/>
+    <geom name="n1_box_0a_band" type="box" pos="6 4.2 0.62" size="0.035 0.465 0.466" material="wh_tape" class="wh_vis"/>
+    <geom name="n1_box_0a_ticket" type="box" pos="5.76 3.732 0.69" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n1_box_0b_band" type="box" pos="8 4.2 0.58" size="0.035 0.445 0.426" material="wh_tape" class="wh_vis"/>
+    <geom name="n1_box_0b_ticket" type="box" pos="7.76 3.752 0.65" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n1_box_1a_band" type="box" pos="6 4.2 2.02" size="0.035 0.455 0.446" material="wh_tape" class="wh_vis"/>
+    <geom name="n1_box_1a_ticket" type="box" pos="5.76 3.742 2.09" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n1_box_1b_band" type="box" pos="8 4.2 1.98" size="0.035 0.445 0.406" material="wh_tape" class="wh_vis"/>
+    <geom name="n1_box_1b_ticket" type="box" pos="7.76 3.752 2.05" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n1_box_2a_band" type="box" pos="6 4.2 3.42" size="0.035 0.465 0.446" material="wh_tape" class="wh_vis"/>
+    <geom name="n1_box_2a_ticket" type="box" pos="5.76 3.732 3.49" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n1_box_3b_band" type="box" pos="8 4.2 4.78" size="0.035 0.445 0.406" material="wh_tape" class="wh_vis"/>
+    <geom name="n1_box_3b_ticket" type="box" pos="7.76 3.752 4.85" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n2_box_0a_band" type="box" pos="10 4.2 0.56" size="0.035 0.445 0.406" material="wh_tape" class="wh_vis"/>
+    <geom name="n2_box_0a_ticket" type="box" pos="9.76 3.752 0.63" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n2_box_1b_band" type="box" pos="12 4.2 2.02" size="0.035 0.465 0.446" material="wh_tape" class="wh_vis"/>
+    <geom name="n2_box_1b_ticket" type="box" pos="11.76 3.732 2.09" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n2_box_2a_band" type="box" pos="10 4.2 3.38" size="0.035 0.445 0.406" material="wh_tape" class="wh_vis"/>
+    <geom name="n2_box_2a_ticket" type="box" pos="9.76 3.752 3.45" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n2_box_2b_band" type="box" pos="12 4.2 3.44" size="0.035 0.465 0.466" material="wh_tape" class="wh_vis"/>
+    <geom name="n2_box_2b_ticket" type="box" pos="11.76 3.732 3.51" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n3_box_1a_band" type="box" pos="18.7 4.2 2" size="0.035 0.445 0.426" material="wh_tape" class="wh_vis"/>
+    <geom name="n3_box_1a_ticket" type="box" pos="18.46 3.752 2.07" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n3_box_1b_band" type="box" pos="20.8 4.2 2.02" size="0.035 0.445 0.446" material="wh_tape" class="wh_vis"/>
+    <geom name="n3_box_1b_ticket" type="box" pos="20.56 3.752 2.09" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="n3_box_2b_band" type="box" pos="20.8 4.2 3.38" size="0.035 0.445 0.406" material="wh_tape" class="wh_vis"/>
+    <geom name="n3_box_2b_ticket" type="box" pos="20.56 3.752 3.45" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="s1_box_0a_band" type="box" pos="6 -4.2 0.58" size="0.035 0.445 0.426" material="wh_tape" class="wh_vis"/>
+    <geom name="s1_box_0a_ticket" type="box" pos="5.76 -3.752 0.65" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="s1_box_1a_band" type="box" pos="6 -4.2 2" size="0.035 0.445 0.426" material="wh_tape" class="wh_vis"/>
+    <geom name="s1_box_1a_ticket" type="box" pos="5.76 -3.752 2.07" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="s1_box_1b_band" type="box" pos="8 -4.2 1.98" size="0.035 0.445 0.406" material="wh_tape" class="wh_vis"/>
+    <geom name="s1_box_1b_ticket" type="box" pos="7.76 -3.752 2.05" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="s1_box_2b_band" type="box" pos="8 -4.2 3.38" size="0.035 0.445 0.406" material="wh_tape" class="wh_vis"/>
+    <geom name="s1_box_2b_ticket" type="box" pos="7.76 -3.752 3.45" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="s2_box_0b_band" type="box" pos="12 -4.2 0.62" size="0.035 0.465 0.466" material="wh_tape" class="wh_vis"/>
+    <geom name="s2_box_0b_ticket" type="box" pos="11.76 -3.732 0.69" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="s2_box_1a_band" type="box" pos="10 -4.2 2" size="0.035 0.445 0.426" material="wh_tape" class="wh_vis"/>
+    <geom name="s2_box_1a_ticket" type="box" pos="9.76 -3.752 2.07" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="s2_box_2a_band" type="box" pos="10 -4.2 3.36" size="0.035 0.425 0.386" material="wh_tape" class="wh_vis"/>
+    <geom name="s2_box_2a_ticket" type="box" pos="9.76 -3.772 3.43" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="s3_box_0a_band" type="box" pos="18.7 -4.2 0.58" size="0.035 0.455 0.426" material="wh_tape" class="wh_vis"/>
+    <geom name="s3_box_0a_ticket" type="box" pos="18.46 -3.742 0.65" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="s3_box_1a_band" type="box" pos="18.7 -4.2 1.98" size="0.035 0.445 0.406" material="wh_tape" class="wh_vis"/>
+    <geom name="s3_box_1a_ticket" type="box" pos="18.46 -3.752 2.05" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="s3_box_1b_band" type="box" pos="20.8 -4.2 2.02" size="0.035 0.445 0.446" material="wh_tape" class="wh_vis"/>
+    <geom name="s3_box_1b_ticket" type="box" pos="20.56 -3.752 2.09" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="fn_cargo_1_band" type="box" pos="8 8.5 2.15" size="0.035 0.655 0.586" material="wh_tape" class="wh_vis"/>
+    <geom name="fn_cargo_1_ticket" type="box" pos="7.76 7.842 2.22" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="fn_cargo_2_band" type="box" pos="11 8.5 3.75" size="0.035 0.655 0.586" material="wh_tape" class="wh_vis"/>
+    <geom name="fn_cargo_2_ticket" type="box" pos="10.76 7.842 3.82" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="fn_cargo_3_band" type="box" pos="19.5 8.5 2.15" size="0.035 0.655 0.586" material="wh_tape" class="wh_vis"/>
+    <geom name="fn_cargo_3_ticket" type="box" pos="19.26 7.842 2.22" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="fn_cargo_4_band" type="box" pos="22.5 8.5 5.35" size="0.035 0.655 0.586" material="wh_tape" class="wh_vis"/>
+    <geom name="fn_cargo_4_ticket" type="box" pos="22.26 7.842 5.42" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="aisle_cargo_1_band" type="box" pos="9.8 1.2 0.68" size="0.035 0.465 0.526" material="wh_tape" class="wh_vis"/>
+    <geom name="aisle_cargo_1_ticket" type="box" pos="9.56 0.732 0.75" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="aisle_cargo_1_stamp" type="box" pos="9.232 1.33 0.72" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="aisle_cargo_1_strap" type="box" pos="9.8 1.03 0.68" size="0.566 0.028 0.527" material="wh_band" class="wh_vis"/>
+    <geom name="aisle_cargo_1_top_band" type="box" pos="9.75 1.18 1.48" size="0.035 0.385 0.286" material="wh_tape" class="wh_vis"/>
+    <geom name="aisle_cargo_1_top_ticket" type="box" pos="9.51 0.792 1.55" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="aisle_cargo_1_top_stamp" type="box" pos="9.302 1.31 1.52" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="aisle_cargo_1_top_strap" type="box" pos="9.75 1.01 1.48" size="0.446 0.028 0.287" material="wh_band" class="wh_vis"/>
+    <geom name="aisle_cargo_2_band" type="box" pos="18.2 -1.2 0.8" size="0.035 0.485 0.646" material="wh_tape" class="wh_vis"/>
+    <geom name="aisle_cargo_2_ticket" type="box" pos="17.96 -0.712 0.87" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="aisle_cargo_2_stamp" type="box" pos="17.632 -1.07 0.84" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="aisle_cargo_2_strap" type="box" pos="18.2 -1.37 0.8" size="0.566 0.028 0.647" material="wh_band" class="wh_vis"/>
+    <geom name="freight_0_band" type="box" pos="8 4.2 3.42" size="0.035 0.545 0.446" material="wh_band" class="wh_vis"/>
+    <geom name="freight_0_ticket" type="box" pos="7.76 3.652 3.49" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_0_stamp" type="box" pos="7.372 4.33 3.46" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_0_strap" type="box" pos="8 4.03 3.42" size="0.626 0.028 0.447" material="wh_band" class="wh_vis"/>
+    <geom name="freight_2_band" type="box" pos="12 4.2 0.6" size="0.035 0.545 0.446" material="wh_band" class="wh_vis"/>
+    <geom name="freight_2_ticket" type="box" pos="11.76 3.652 0.67" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_2_stamp" type="box" pos="11.372 4.33 0.64" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_2_strap" type="box" pos="12 4.03 0.6" size="0.626 0.028 0.447" material="wh_band" class="wh_vis"/>
+    <geom name="freight_3_band" type="box" pos="10 4.2 2.02" size="0.035 0.545 0.446" material="wh_band" class="wh_vis"/>
+    <geom name="freight_3_ticket" type="box" pos="9.76 3.652 2.09" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_3_stamp" type="box" pos="9.372 4.33 2.06" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_3_strap" type="box" pos="10 4.03 2.02" size="0.626 0.028 0.447" material="wh_band" class="wh_vis"/>
+    <geom name="freight_4_band" type="box" pos="12 4.2 4.66" size="0.035 0.545 0.446" material="wh_band" class="wh_vis"/>
+    <geom name="freight_4_ticket" type="box" pos="11.76 3.652 4.73" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_4_stamp" type="box" pos="11.372 4.33 4.7" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_4_strap" type="box" pos="12 4.03 4.66" size="0.626 0.028 0.447" material="wh_band" class="wh_vis"/>
+    <geom name="freight_5_band" type="box" pos="18.65 4.2 3.26" size="0.035 0.545 0.446" material="wh_band" class="wh_vis"/>
+    <geom name="freight_5_ticket" type="box" pos="18.41 3.652 3.33" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_5_stamp" type="box" pos="18.022 4.33 3.3" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_5_strap" type="box" pos="18.65 4.03 3.26" size="0.626 0.028 0.447" material="wh_band" class="wh_vis"/>
+    <geom name="freight_6_band" type="box" pos="20.8 4.2 0.6" size="0.035 0.545 0.446" material="wh_band" class="wh_vis"/>
+    <geom name="freight_6_ticket" type="box" pos="20.56 3.652 0.67" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_6_stamp" type="box" pos="20.172 4.33 0.64" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_6_strap" type="box" pos="20.8 4.03 0.6" size="0.626 0.028 0.447" material="wh_band" class="wh_vis"/>
+    <geom name="freight_7_band" type="box" pos="8 -4.2 0.6" size="0.035 0.545 0.446" material="wh_band" class="wh_vis"/>
+    <geom name="freight_7_ticket" type="box" pos="7.76 -3.652 0.67" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_7_stamp" type="box" pos="7.372 -4.07 0.64" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_7_strap" type="box" pos="8 -4.37 0.6" size="0.626 0.028 0.447" material="wh_band" class="wh_vis"/>
+    <geom name="freight_8_band" type="box" pos="6 -4.2 3.26" size="0.035 0.545 0.446" material="wh_band" class="wh_vis"/>
+    <geom name="freight_8_ticket" type="box" pos="5.76 -3.652 3.33" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_8_stamp" type="box" pos="5.372 -4.07 3.3" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_8_strap" type="box" pos="6 -4.37 3.26" size="0.626 0.028 0.447" material="wh_band" class="wh_vis"/>
+    <geom name="freight_9_band" type="box" pos="10 -4.2 0.6" size="0.035 0.545 0.446" material="wh_band" class="wh_vis"/>
+    <geom name="freight_9_ticket" type="box" pos="9.76 -3.652 0.67" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_9_stamp" type="box" pos="9.372 -4.07 0.64" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_9_strap" type="box" pos="10 -4.37 0.6" size="0.626 0.028 0.447" material="wh_band" class="wh_vis"/>
+    <geom name="freight_10_band" type="box" pos="12 -4.2 1.86" size="0.035 0.545 0.446" material="wh_band" class="wh_vis"/>
+    <geom name="freight_10_ticket" type="box" pos="11.76 -3.652 1.93" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_10_stamp" type="box" pos="11.372 -4.07 1.9" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_10_strap" type="box" pos="12 -4.37 1.86" size="0.626 0.028 0.447" material="wh_band" class="wh_vis"/>
+    <geom name="freight_11_band" type="box" pos="20.8 -4.2 0.6" size="0.035 0.545 0.446" material="wh_band" class="wh_vis"/>
+    <geom name="freight_11_ticket" type="box" pos="20.56 -3.652 0.67" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_11_stamp" type="box" pos="20.172 -4.07 0.64" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_11_strap" type="box" pos="20.8 -4.37 0.6" size="0.626 0.028 0.447" material="wh_band" class="wh_vis"/>
+    <geom name="freight_12_band" type="box" pos="27 7 0.81" size="0.035 0.545 0.816" material="wh_band" class="wh_vis"/>
+    <geom name="freight_12_ticket" type="box" pos="26.76 6.452 0.88" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_12_stamp" type="box" pos="26.372 7.13 0.85" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_12_strap" type="box" pos="27 6.83 0.81" size="0.626 0.028 0.817" material="wh_band" class="wh_vis"/>
+    <geom name="freight_13_band" type="box" pos="25.65 7 0.81" size="0.035 0.545 0.816" material="wh_band" class="wh_vis"/>
+    <geom name="freight_13_ticket" type="box" pos="25.41 6.452 0.88" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_13_stamp" type="box" pos="25.022 7.13 0.85" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_13_strap" type="box" pos="25.65 6.83 0.81" size="0.626 0.028 0.817" material="wh_band" class="wh_vis"/>
+    <geom name="freight_14_band" type="box" pos="27 -7 0.81" size="0.035 0.545 0.816" material="wh_band" class="wh_vis"/>
+    <geom name="freight_14_ticket" type="box" pos="26.76 -6.452 0.88" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_14_stamp" type="box" pos="26.372 -6.87 0.85" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_14_strap" type="box" pos="27 -7.17 0.81" size="0.626 0.028 0.817" material="wh_band" class="wh_vis"/>
+    <geom name="freight_15_band" type="box" pos="25.65 -7 0.81" size="0.035 0.545 0.816" material="wh_band" class="wh_vis"/>
+    <geom name="freight_15_ticket" type="box" pos="25.41 -6.452 0.88" size="0.116 0.008 0.077" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_15_stamp" type="box" pos="25.022 -6.87 0.85" size="0.008 0.12 0.09" material="wh_white_mark" class="wh_vis"/>
+    <geom name="freight_15_strap" type="box" pos="25.65 -7.17 0.81" size="0.626 0.028 0.817" material="wh_band" class="wh_vis"/>
+
+    <!-- Parked reach truck at the dispatch apron -->
+    <geom name="lift_chassis" type="box" pos="24.8 4.4 0.56" size="0.86 0.55 0.4" material="wh_yellow" class="wh_col"/>
+    <geom name="lift_seat" type="box" pos="24.98 4.4 1.07" size="0.3 0.42 0.17" material="wh_rubber" class="wh_col"/>
+    <geom name="tire_0_0" type="cylinder" pos="24.21 3.86 0.29" size="0.29 0.12" material="wh_rubber" class="wh_col" euler="90 0 0"/>
+    <geom name="cab_0_0" type="box" pos="24.21 3.91 1.5" size="0.043 0.05 0.65" material="wh_steel_dark" class="wh_col"/>
+    <geom name="tire_0_1" type="cylinder" pos="25.35 3.86 0.29" size="0.29 0.12" material="wh_rubber" class="wh_col" euler="90 0 0"/>
+    <geom name="cab_0_1" type="box" pos="25.35 3.91 1.5" size="0.043 0.05 0.65" material="wh_steel_dark" class="wh_col"/>
+    <geom name="mast_0" type="box" pos="23.87 4.05 1.34" size="0.065 0.06 1.32" material="wh_steel_dark" class="wh_col"/>
+    <geom name="fork_0" type="box" pos="23.42 4.05 0.11" size="0.49 0.07 0.047" material="wh_steel_dark" class="wh_col"/>
+    <geom name="tire_1_0" type="cylinder" pos="24.21 4.94 0.29" size="0.29 0.12" material="wh_rubber" class="wh_col" euler="90 0 0"/>
+    <geom name="cab_1_0" type="box" pos="24.21 4.89 1.5" size="0.043 0.05 0.65" material="wh_steel_dark" class="wh_col"/>
+    <geom name="tire_1_1" type="cylinder" pos="25.35 4.94 0.29" size="0.29 0.12" material="wh_rubber" class="wh_col" euler="90 0 0"/>
+    <geom name="cab_1_1" type="box" pos="25.35 4.89 1.5" size="0.043 0.05 0.65" material="wh_steel_dark" class="wh_col"/>
+    <geom name="mast_1" type="box" pos="23.87 4.75 1.34" size="0.065 0.06 1.32" material="wh_steel_dark" class="wh_col"/>
+    <geom name="fork_1" type="box" pos="23.42 4.75 0.11" size="0.49 0.07 0.047" material="wh_steel_dark" class="wh_col"/>
+    <geom name="lift_roof" type="box" pos="24.8 4.4 2.18" size="0.7 0.6 0.08" material="wh_yellow" class="wh_col"/>
+    <geom name="beacon" type="cylinder" pos="25.25 4.4 2.34" size="0.1 0.095" material="wh_led_red" class="wh_col"/>
   </worldbody>
 </mujoco>
