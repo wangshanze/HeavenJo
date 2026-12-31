@@ -117,7 +117,7 @@ def abort_safely(conn, state: dict, reason: str) -> None:
     raise SystemExit(f"[pymavlink] ABORT: {reason}")
 
 
-def _matches_target(msg, target_sys: int, target_comp: int, check_comp: bool = False) -> bool:
+def _matches_target(msg, target_sys: int, target_comp: int, check_comp: bool = True) -> bool:
     if msg.get_srcSystem() != target_sys:
         return False
     if check_comp and target_comp > 0 and msg.get_srcComponent() != target_comp:
@@ -125,14 +125,27 @@ def _matches_target(msg, target_sys: int, target_comp: int, check_comp: bool = F
     return True
 
 
-def drain_state(conn, state: dict) -> List[float]:
-    """Drain bounded MAVLink batch strictly from target system; return list of new altitude samples."""
+def _is_strictly_newer_u32(ts: int, prev: Optional[int]) -> bool:
+    if prev is None:
+        return True
+    delta = (ts - prev) & 0xFFFFFFFF
+    return 0 < delta < 0x80000000
+
+
+def _is_strictly_newer_u64(ts: int, prev: Optional[int]) -> bool:
+    if prev is None:
+        return True
+    return ts > prev
+
+
+def drain_state(conn, state: dict) -> List[Tuple[float, float]]:
+    """Drain bounded MAVLink batch strictly from target (sys, comp); return distinct `(alt_m, recv_t)` samples."""
     # Bound per-tick drain count: PX4 SITL Onboard streams >500 msgs/s, so an unbounded
     # `while True` loop would starve the control loop and never send ARM/setpoints!
     now = time.monotonic()
     target_sys = state["target_sys"]
     target_comp = state["target_comp"]
-    new_alts: List[float] = []
+    new_samples: List[Tuple[float, float]] = []
     for _ in range(60):
         msg = conn.recv_match(blocking=False)
         if msg is None:
@@ -145,18 +158,39 @@ def drain_state(conn, state: dict) -> List[float]:
             state["main_mode"], state["sub_mode"] = decode_px4_mode(msg.custom_mode)
             state["hb_seq"] += 1
             state["last_hb_t"] = now
-        elif mtype in ("LOCAL_POSITION_NED", "ODOMETRY"):
-            if not _matches_target(msg, target_sys, target_comp, check_comp=False):
+        elif mtype == "LOCAL_POSITION_NED":
+            if not _matches_target(msg, target_sys, target_comp, check_comp=True):
                 continue
+            boot_ms = int(getattr(msg, "time_boot_ms", 0)) & 0xFFFFFFFF
+            if not _is_strictly_newer_u32(boot_ms, state["last_lpn_boot_ms"]):
+                continue
+            state["last_lpn_boot_ms"] = boot_ms
             pos = (float(msg.x), float(msg.y), float(msg.z))
             state["pos"] = pos
             state["pos_seq"] += 1
             state["last_pos_t"] = now
-            new_alts.append(-pos[2])
+            if state["last_sample_ms"] != boot_ms:
+                state["last_sample_ms"] = boot_ms
+                new_samples.append((-pos[2], now))
+        elif mtype == "ODOMETRY":
+            if not _matches_target(msg, target_sys, target_comp, check_comp=True):
+                continue
+            t_usec = int(getattr(msg, "time_usec", 0))
+            if not _is_strictly_newer_u64(t_usec, state["last_odom_usec"]):
+                continue
+            state["last_odom_usec"] = t_usec
+            pos = (float(msg.x), float(msg.y), float(msg.z))
+            state["pos"] = pos
+            state["pos_seq"] += 1
+            state["last_pos_t"] = now
+            t_ms = (t_usec // 1000) & 0xFFFFFFFF
+            if state["last_sample_ms"] != t_ms:
+                state["last_sample_ms"] = t_ms
+                new_samples.append((-pos[2], now))
         elif mtype == "STATUSTEXT":
-            if _matches_target(msg, target_sys, target_comp, check_comp=False):
+            if _matches_target(msg, target_sys, target_comp, check_comp=True):
                 print(f"[PX4] {msg.text}", flush=True)
-    return new_alts
+    return new_samples
 
 
 def verify_active_flight(conn, state: dict, phase: str) -> None:
@@ -193,7 +227,7 @@ def query_px4_param(conn, target_sys: int, target_comp: int, name: str, timeout_
             msg = conn.recv_match(blocking=False)
             if msg is None:
                 break
-            if msg.get_type() == "PARAM_VALUE" and _matches_target(msg, target_sys, target_comp, check_comp=False):
+            if msg.get_type() == "PARAM_VALUE" and _matches_target(msg, target_sys, target_comp, check_comp=True):
                 raw = msg.param_id
                 pid = raw.split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip() if isinstance(raw, bytes) else str(raw).rstrip("\x00").strip()
                 if pid == name:
@@ -263,6 +297,9 @@ def main() -> None:
         "hb_seq": 1,
         "last_pos_t": 0.0,
         "last_hb_t": t0,
+        "last_lpn_boot_ms": None,
+        "last_odom_usec": None,
+        "last_sample_ms": None,
     }
 
     # Capture current local XY so takeoff lifts straight up from spawn position
@@ -308,17 +345,18 @@ def main() -> None:
     if (time.monotonic() - state["last_hb_t"]) > HB_FRESH_TIMEOUT_S:
         abort_safely(conn, state, "HEARTBEAT became stale before climb started.")
 
-    # 2. Climb to 1.5m and verify continuous fresh altitude >= 1.25m (zero stale/spike false-pass!)
+    # 2. Climb to 1.5m and verify continuous fresh distinct altitude samples >= 1.25m spanning >= 0.8s!
     print("[pymavlink] ARMED in OFFBOARD! Climbing to 1.5m ...", flush=True)
     climb_deadline = time.monotonic() + 8.0
     reached_since: Optional[float] = None
+    last_good_t: Optional[float] = None
     stable_pos_count = 0
     climb_ok = False
     pos_seq_at_climb_start = state["pos_seq"]
 
     while time.monotonic() < climb_deadline:
         send_pos(conn, t0, x0, y0, -1.5, 0.0)
-        new_alts = drain_state(conn, state)
+        new_samples = drain_state(conn, state)
         now = time.monotonic()
 
         # Continuously verify vehicle stayed ARMED + OFFBOARD + fresh heartbeat
@@ -337,16 +375,19 @@ def main() -> None:
             if reached_since is not None:
                 print("[pymavlink] Position telemetry stale during climb; resetting stability timer.", flush=True)
             reached_since = None
+            last_good_t = None
             stable_pos_count = 0
         else:
-            # Inspect EVERY newly arrived altitude sample so a transient dip cannot slip through
-            for alt_sample in new_alts:
+            # Inspect EVERY distinct newly arrived altitude sample so a transient dip or silence cannot slip through
+            for alt_sample, sample_t in new_samples:
                 if alt_sample >= CLIMB_TARGET_ALT_M:
                     if reached_since is None:
-                        reached_since = now
+                        reached_since = sample_t
+                        last_good_t = sample_t
                         stable_pos_count = 1
                         print(f"[pymavlink] Reached altitude {alt_sample:.2f}m, stabilizing ...", flush=True)
                     else:
+                        last_good_t = sample_t
                         stable_pos_count += 1
                 else:
                     if reached_since is not None:
@@ -356,13 +397,16 @@ def main() -> None:
                             flush=True,
                         )
                     reached_since = None
+                    last_good_t = None
                     stable_pos_count = 0
 
-            # Stabilization passes ONLY with continuous fresh samples over >= CLIMB_HOLD_S
+            # Stabilization passes ONLY when actual qualifying distinct samples span >= CLIMB_HOLD_S
+            # (first-to-last valid sample time difference, NOT wall-clock silence!)
             if (
                 reached_since is not None
+                and last_good_t is not None
                 and stable_pos_count >= CLIMB_MIN_STABLE_SAMPLES
-                and (now - reached_since) >= CLIMB_HOLD_S
+                and (last_good_t - reached_since) >= CLIMB_HOLD_S
             ):
                 climb_ok = True
                 break

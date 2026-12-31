@@ -422,3 +422,127 @@ def test_p0_delayed_imu_saturation_flag_alignment(num_envs: int) -> None:
     assert first_sat_step >= first_crash_step + obs_delay, (
         f"N={num_envs}: accel_saturated arrived at step {first_sat_step}, before crash({first_crash_step})+delay({obs_delay})"
     )
+
+
+@pytest.mark.parametrize("airframe", ["x500", "iris"])
+def test_gym_reset_seed_reproduces_noisy_imu_and_first_step_and_passes_check_env(airframe: str) -> None:
+    """Finding (2): reset(seed=42) reproduces noisy IMU + first step on both aircraft and passes Gymnasium check_env."""
+    from gymnasium.utils.env_checker import check_env
+
+    scfg = SensorNoiseConfig(enabled=True, accel_noise_std=0.05, gyro_noise_std=0.01, pos_noise_std=0.02)
+    env = HeavenJoEnv(airframe=airframe, control_mode="ctbr", obs_mode="both", sensor_cfg=scfg, use_mujoco=False)
+    try:
+        obs_a, _ = env.reset(seed=42)
+        act = np.array([GRAVITY, 0.2, -0.1, 0.05], dtype=np.float32)
+        step_obs_a, rew_a, term_a, trunc_a, _ = env.step(act)
+
+        obs_b, _ = env.reset(seed=42)
+        step_obs_b, rew_b, term_b, trunc_b, _ = env.step(act)
+
+        assert np.array_equal(obs_a["imu"], obs_b["imu"]), f"{airframe}: initial noisy IMU not reproducible"
+        assert np.array_equal(obs_a["state"], obs_b["state"]), f"{airframe}: initial noisy state not reproducible"
+        assert np.array_equal(step_obs_a["imu"], step_obs_b["imu"]), f"{airframe}: first-step IMU not reproducible"
+        assert np.array_equal(step_obs_a["state"], step_obs_b["state"]), f"{airframe}: first-step state not reproducible"
+        assert rew_a == rew_b and term_a == term_b and trunc_a == trunc_b
+
+        obs_c, _ = env.reset(seed=43)
+        assert not np.array_equal(obs_a["imu"], obs_c["imu"]), f"{airframe}: different seeds produced identical IMU noise"
+
+        check_env(env, skip_render_check=True)
+    finally:
+        env.close()
+
+
+def test_softpx4_uses_saved_quad_snapshot_after_live_reset() -> None:
+    """Finding (3): SoftPX4 must compute from saved Quad6DoF snapshot x=0 even after live reset to x=2."""
+    spec = get_airframe_spec("x500")
+    q_live = Quad6DoF(spec)
+    c_snap = SoftPX4Controller(spec)
+    snap_x0 = q_live.reset(pos_ned=np.array([0.0, 0.0, -1.5]), hover_init=True, armed=True)
+    c_snap.reset(0.0)
+
+    # Reset live dynamics to x=2.0 AFTER capturing snap_x0!
+    q_live.reset(pos_ned=np.array([2.0, 0.0, -1.5]), hover_init=True, armed=True)
+    assert abs(snap_x0.pos_ned[0] - 0.0) < 1e-12
+    assert abs(q_live.state.pos_ned[0] - 2.0) < 1e-12
+
+    # Reference controller on an independent quad sitting at x=0.0
+    q_ref = Quad6DoF(spec)
+    c_ref = SoftPX4Controller(spec)
+    st_ref = q_ref.reset(pos_ned=np.array([0.0, 0.0, -1.5]), hover_init=True, armed=True)
+    c_ref.reset(0.0)
+
+    target_pos = np.array([2.0, 0.0, -1.5, 0.0], dtype=np.float64)
+    u_from_snap = c_snap.compute_motor_commands(snap_x0, target_pos, ControlMode.POSITION, 0.004)
+    u_from_ref = c_ref.compute_motor_commands(st_ref, target_pos, ControlMode.POSITION, 0.004)
+    assert np.allclose(u_from_snap, u_from_ref, atol=1e-12), (
+        f"SoftPX4 used live x=2 state instead of saved x=0 snapshot: {u_from_snap} vs {u_from_ref}"
+    )
+    # At x=0 commanding x=2, drone must pitch forward (rear rotors != front rotors); at x=2 all 4 rotors would be equal
+    assert np.max(np.abs(u_from_snap - u_from_snap[0])) > 1e-3
+
+
+def test_env_visual_goal_sync_and_initial_pillar_collision() -> None:
+    """Findings (4) & (5): sync visual goal on init/override/plain reset, and report real initial pillar collision."""
+    # 1. Construction with explicit goal_pos_ned syncs visual goal_marker immediately
+    custom_goal = np.array([3.0, -1.0, -2.0], dtype=np.float64)
+    env_custom = HeavenJoEnv(scene="courtyard_pillars", use_mujoco=True, goal_pos_ned=custom_goal)
+    try:
+        assert np.allclose(env_custom.backend.get_goal_pos_ned(), custom_goal, atol=1e-6)
+    finally:
+        env_custom.close()
+
+    # 2. Default goal [13.5, 0, -1.6] -> override [5, 1, -2] -> plain reset restores [13.5, 0, -1.6]
+    # 3. Reset at pillar [4, -0.55, -1.5] reports collided=True and real obstacle hit
+    env = HeavenJoEnv(scene="courtyard_pillars", use_mujoco=True)
+    try:
+        default_goal = np.array([13.5, 0.0, -1.6], dtype=np.float64)
+        assert np.allclose(env.backend.get_goal_pos_ned(), default_goal, atol=1e-6)
+
+        override_goal = np.array([5.0, 1.0, -2.0], dtype=np.float64)
+        _, info_pillar = env.reset(
+            options={
+                "start_pos_ned": np.array([4.0, -0.55, -1.5]),
+                "goal_pos_ned": override_goal,
+            }
+        )
+        assert np.allclose(env.backend.get_goal_pos_ned(), override_goal, atol=1e-6)
+        assert info_pillar["collided"] is True, "Expected initial collision at pillar [4, -0.55, -1.5]"
+        assert len(info_pillar["hits"]) > 0 and "geom_pillar_1" in info_pillar["hits"]
+
+        _, info_clear = env.reset()
+        assert np.allclose(env.backend.get_goal_pos_ned(), default_goal, atol=1e-6)
+        assert info_clear["collided"] is False
+        assert info_clear["hits"] == []
+    finally:
+        env.close()
+
+
+def test_vec_env_reset_indices_rejects_out_of_bounds_atomically() -> None:
+    """Finding (6): N=2 reset_indices([0, 9]) must reject entire batch without mutating state or RNG."""
+    scfg = SensorNoiseConfig(enabled=True, accel_noise_std=0.05, gyro_noise_std=0.01)
+    drcfg = DomainRandConfig(enabled=True, mass_scale_range=(0.85, 1.15))
+
+    vec = HeavenJoVecEnv(2, airframe="x500", control_mode="ctbr", sensor_cfg=scfg, domain_rand=drcfg, seed=99)
+    ref = HeavenJoVecEnv(2, airframe="x500", control_mode="ctbr", sensor_cfg=scfg, domain_rand=drcfg, seed=99)
+    vec.reset_all(pos_ned=[0.0, 0.0, -1.5], hover_init=True)
+    ref.reset_all(pos_ned=[0.0, 0.0, -1.5], hover_init=True)
+
+    act = np.tile([GRAVITY, 0.4, -0.2, 0.1], (2, 1))
+    before_vec = vec.step_batch(act, copy=True)
+    ref.step_batch(act, copy=True)
+    params_before = vec.get_env_params()
+
+    with pytest.raises(IndexError):
+        vec.reset_indices([0, 9])
+
+    # State, params, and subsequent RNG-driven noisy IMU must match untouched reference bit-for-bit!
+    snap_after = vec.get_states()
+    assert np.array_equal(snap_after.ground_truth, before_vec.ground_truth)
+    assert vec.get_env_params() == params_before
+
+    next_vec = vec.step_batch(act, copy=True)
+    next_ref = ref.step_batch(act, copy=True)
+    assert np.array_equal(next_vec.ground_truth, next_ref.ground_truth)
+    assert np.array_equal(next_vec.imu, next_ref.imu)
+    assert np.array_equal(next_vec.observations, next_ref.observations)

@@ -128,18 +128,14 @@ class PX4HILBridge:
 
     def exchange_step(self, state: QuadState, sensors: Optional[dict] = None) -> Tuple[np.ndarray, bool, bool]:
         if self._rs is not None:
-            owner = getattr(state, "_rust_owner", None)
-            if owner is not None:
-                u, armed, ok = self._rs.exchange_step_from_dynamics(owner)
-            else:
-                u, armed, ok = self._rs.exchange_step_state(
-                    [float(x) for x in state.pos_ned],
-                    [float(x) for x in state.vel_ned],
-                    [float(x) for x in state.quat_frd_to_ned],
-                    [float(x) for x in state.omega_frd],
-                    [float(x) for x in state.imu_accel_frd],
-                    float(state.sim_time),
-                )
+            u, armed, ok = self._rs.exchange_step_state(
+                [float(x) for x in state.pos_ned],
+                [float(x) for x in state.vel_ned],
+                [float(x) for x in state.quat_frd_to_ned],
+                [float(x) for x in state.omega_frd],
+                [float(x) for x in state.imu_accel_frd],
+                float(state.sim_time),
+            )
             return np.array(u, dtype=np.float64), bool(armed), bool(ok)
 
         # Serial USB HITL path

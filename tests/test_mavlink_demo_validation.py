@@ -58,6 +58,7 @@ class MockVehicle:
         self.mav = mavlink2.MAVLink(None, srcSystem=1, srcComponent=1)
         self.mav.robust_parsing = True
         self.spoof_mav = mavlink2.MAVLink(None, srcSystem=99, srcComponent=1)
+        self.wrong_comp_mav = mavlink2.MAVLink(None, srcSystem=1, srcComponent=42)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.sock.setblocking(False)
@@ -72,6 +73,8 @@ class MockVehicle:
         self.setpoints_after_abort = 0
         self.aborted_t: float | None = None
         self.single_spike_sent = False
+        self.dup_boot_ms: int | None = None
+        self.short_drop_sent = False
 
     def start(self) -> None:
         self._thread.start()
@@ -202,6 +205,30 @@ class MockVehicle:
                     elif self.scenario == "spoofed_other_sys":
                         # Real sys=1 stays on ground; only spoofed sys=99 pretends to climb
                         z = 0.0
+                    elif self.scenario == "short_044s_silence_then_drop_005m":
+                        # Reach >=1.25m, send qualifying samples for 0.44s, go silent until 0.87s, then drop to 0.05m
+                        if dt_off < 0.10:
+                            z = 0.0
+                        elif dt_off <= 0.54:  # 0.44s window of >=1.25m samples (>=5 distinct samples at 25Hz)
+                            z = -1.55
+                        elif dt_off < 0.97:  # 0.43s silence (< 0.50s stale timeout, spans past 0.80s wall clock!)
+                            send_this = False
+                        else:  # At 0.87s after first good sample, drop to 0.05m
+                            z = -0.05
+                    elif self.scenario == "duplicate_time_boot_ms":
+                        # Climb above 1.25m, then replay identical time_boot_ms forever
+                        if dt_off < 0.15:
+                            z = 0.0
+                        else:
+                            z = -1.55
+                            if self.dup_boot_ms is None:
+                                self.dup_boot_ms = t_ms
+                            t_ms = self.dup_boot_ms
+                    elif self.scenario == "wrong_component_42":
+                        # Real (sys=1, comp=1) stays on ground while rogue (sys=1, comp=42) reports z=-1.60m!
+                        z = 0.0
+                        rogue_lp = self.wrong_comp_mav.local_position_ned_encode(t_ms, 0.0, 0.0, -1.60, 0.0, 0.0, 0.0)
+                        self._send(rogue_lp, self.wrong_comp_mav)
 
                 if send_this:
                     lp = self.mav.local_position_ned_encode(t_ms, 0.0, 0.0, z, 0.0, 0.0, 0.0)
@@ -238,6 +265,9 @@ def _run_demo_against_mock(scenario: str, timeout_s: float = 25.0) -> tuple[int,
         "dip_to_ground_and_spike",
         "disarm_mid_takeoff",
         "spoofed_other_sys",
+        "short_044s_silence_then_drop_005m",
+        "duplicate_time_boot_ms",
+        "wrong_component_42",
     ],
 )
 def test_demo_rejects_adversarial_scenarios(scenario: str) -> None:
@@ -253,3 +283,38 @@ def test_demo_passes_nominal_flight() -> None:
     rc, out, _ = _run_demo_against_mock("nominal_pass", timeout_s=30.0)
     assert rc == 0, f"Nominal flight scenario failed (rc={rc})! Output:\n{out}"
     assert "Confirmed HOLD" in out
+
+
+def test_demo_passes_against_live_rust_virtual_px4() -> None:
+    """Retain valid end-to-end simulation success against live Rust VirtualPX4Server."""
+    import heavenjo_rs
+
+    c_port = _free_udp_port()
+    s_port = _free_udp_port()
+    sim = heavenjo_rs.RustSoftPx4MavSim("x500", c_port, s_port)
+    sim.start()
+    sim.reset([1.0, 0.0, 0.0], False, False)
+
+    stop_evt = threading.Event()
+
+    def sim_loop() -> None:
+        while not stop_evt.is_set():
+            sim.tick(0.004)
+            time.sleep(0.004)
+
+    th = threading.Thread(target=sim_loop, daemon=True)
+    th.start()
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-u", str(DEMO_SCRIPT), "--url", f"udpin:127.0.0.1:{c_port}"],
+            capture_output=True,
+            text=True,
+            timeout=30.0,
+        )
+        out = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        assert proc.returncode == 0, f"Live Rust VirtualPX4 demo failed (rc={proc.returncode}):\n{out}"
+        assert "Confirmed HOLD" in out
+    finally:
+        stop_evt.set()
+        th.join(timeout=2.0)
+        sim.stop()

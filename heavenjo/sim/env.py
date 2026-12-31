@@ -93,6 +93,8 @@ class HeavenJoEnv(gym.Env):
             self._default_goal_ned = np.array([12.0, 0.0, -1.5], dtype=np.float64)
 
         self.goal_ned = self._default_goal_ned.copy()
+        if self.backend is not None:
+            self.backend.set_goal_pos_ned(self.goal_ned)
         self._step_count = 0
         self._prev_dist = 0.0
 
@@ -166,6 +168,8 @@ class HeavenJoEnv(gym.Env):
         options: Optional[Dict[str, Any]] = None,
     ) -> Tuple[Dict[str, np.ndarray], Dict[str, Any]]:
         super().reset(seed=seed)
+        if seed is not None:
+            self.dynamics.reseed(int(seed))
         opts = options or {}
         pos0 = np.asarray(opts.get("start_pos_ned", self._default_start_ned), dtype=np.float64)
         vel0 = np.asarray(opts.get("start_vel_ned", np.zeros(3)), dtype=np.float64)
@@ -175,8 +179,6 @@ class HeavenJoEnv(gym.Env):
 
         if "goal_pos_ned" in opts:
             self.goal_ned = np.asarray(opts["goal_pos_ned"], dtype=np.float64)
-            if self.backend is not None:
-                self.backend.set_goal_pos_ned(self.goal_ned)
         else:
             self.goal_ned = self._default_goal_ned.copy()
 
@@ -187,10 +189,14 @@ class HeavenJoEnv(gym.Env):
         self._step_count = 0
         self._prev_dist = float(np.linalg.norm(self.goal_ned - state.pos_ned))
 
+        collided = False
+        hits = []
         if self.backend is not None:
+            self.backend.set_goal_pos_ned(self.goal_ned)
             self.backend.sync_pose(state.pos_ned, state.quat_frd_to_ned)
+            collided, hits = self.backend.check_collision(ignore_floor=True)
 
-        return self._build_obs_and_info(collided=False, hits=[])
+        return self._build_obs_and_info(collided=collided, hits=hits)
 
     def step(
         self,

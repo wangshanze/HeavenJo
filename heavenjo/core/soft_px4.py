@@ -73,21 +73,18 @@ class SoftPX4Controller:
     ) -> np.ndarray:
         mode_enum = ControlMode(mode) if isinstance(mode, str) else mode
         act_list = [float(x) for x in np.asarray(action, dtype=np.float64).ravel()[:5]]
-        owner = getattr(state, "_rust_owner", None)
-        if owner is not None:
-            owner.set_battery_voltage(float(state.battery_voltage))
-            u = self._rs.compute_motor_commands_from_dynamics(owner, act_list, mode_enum.value, float(dt))
-        else:
-            u = self._rs.compute_motor_commands(
-                [float(x) for x in state.pos_ned],
-                [float(x) for x in state.vel_ned],
-                [float(x) for x in state.quat_frd_to_ned],
-                [float(x) for x in state.omega_frd],
-                float(state.battery_voltage),
-                act_list,
-                mode_enum.value,
-                float(dt),
-            )
+        # Always compute strictly from the passed `state` snapshot (never alias live `_rust_owner`,
+        # which could have been reset or stepped since `state` was captured).
+        u = self._rs.compute_motor_commands(
+            [float(x) for x in state.pos_ned],
+            [float(x) for x in state.vel_ned],
+            [float(x) for x in state.quat_frd_to_ned],
+            [float(x) for x in state.omega_frd],
+            float(state.battery_voltage),
+            act_list,
+            mode_enum.value,
+            float(dt),
+        )
         out = np.array(u, dtype=np.float64)
         self.last_debug = ControlDebug(mode=mode_enum, motor_cmd=out.copy())
         return out

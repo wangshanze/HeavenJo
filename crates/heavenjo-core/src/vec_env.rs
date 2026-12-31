@@ -461,6 +461,8 @@ impl BatchQuadSim {
     }
 
     /// Reset a specific subset of environments without disturbing any other environment!
+    /// Validates ALL indices upfront; if any index is out of bounds, returns `Err` without
+    /// mutating any environment state or RNG.
     #[allow(clippy::too_many_arguments)]
     pub fn reset_indices(
         &mut self,
@@ -471,16 +473,22 @@ impl BatchQuadSim {
         hover_init: bool,
         armed: bool,
         randomize: bool,
-    ) {
+    ) -> Result<(), String> {
+        let n = self.envs.len();
+        for &idx in indices {
+            if idx >= n {
+                return Err(format!(
+                    "reset_indices index {idx} is out of bounds for num_envs={n}"
+                ));
+            }
+        }
+
         let spec = self.nominal_spec.clone();
         let scfg = self.base_sensor_cfg;
         let dr = self.domain_rand.clone();
         let ccfg = self.crash_cfg;
 
         for (k, &idx) in indices.iter().enumerate() {
-            if idx >= self.envs.len() {
-                continue;
-            }
             let pos = if let Some(pf) = positions_flat {
                 let off = k * 3;
                 if off + 2 < pf.len() {
@@ -509,6 +517,7 @@ impl BatchQuadSim {
             };
             self.envs[idx].reset_env(&spec, &scfg, &dr, ccfg, pos, vel, q, hover_init, armed, randomize);
         }
+        Ok(())
     }
 
     pub fn set_wind_all(&mut self, wind_ned: Vec3) {
@@ -690,7 +699,9 @@ mod tests {
         let env0_before = batch.envs[0].quad.state.pos_ned;
         let env5_before = batch.envs[5].quad.state.pos_ned;
         let pos_override = [2.0, -1.0, -2.5];
-        batch.reset_indices(&[3], Some(&pos_override), None, None, true, true, false);
+        batch
+            .reset_indices(&[3], Some(&pos_override), None, None, true, true, false)
+            .unwrap();
         assert!((batch.envs[3].quad.state.pos_ned[0] - 2.0).abs() < 1e-12);
         assert!((batch.envs[3].quad.state.pos_ned[2] - (-2.5)).abs() < 1e-12);
         assert_eq!(batch.envs[0].quad.state.pos_ned, env0_before);
@@ -735,7 +746,8 @@ mod tests {
 
                 for step in 0..5 {
                     if step == 2 {
-                        sim.reset_indices(&[0], None, None, None, true, true, true);
+                        sim.reset_indices(&[0], None, None, None, true, true, true)
+                            .unwrap();
                     }
                     sim.step_batch_flat(
                         &actions_flat,
@@ -890,5 +902,39 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_reset_indices_rejects_out_of_bounds_atomically() {
+        let spec = AirframeSpec::x500();
+        let scfg = SensorConfig {
+            enabled: true,
+            ..SensorConfig::default()
+        };
+        let mut dr = DomainRandConfig::default();
+        dr.enabled = true;
+        dr.mass_scale_range = [0.85, 1.15];
+
+        let mut sim = BatchQuadSim::new_with_config(spec.clone(), 2, 123, scfg, dr.clone(), CrashConfig::default());
+        let mut ctrl_sim = BatchQuadSim::new_with_config(spec, 2, 123, scfg, dr, CrashConfig::default());
+        sim.reset_all([0.0, 0.0, -1.5], true);
+        ctrl_sim.reset_all([0.0, 0.0, -1.5], true);
+
+        let acts = [[GRAVITY, 0.4, -0.2, 0.1, f64::NAN]; 2];
+        sim.step_batch(&acts, ControlMode::Ctbr, 0.004, 5);
+        ctrl_sim.step_batch(&acts, ControlMode::Ctbr, 0.004, 5);
+
+        let pos0_before = sim.envs[0].quad.state.pos_ned;
+        let mass0_before = sim.envs[0].quad.spec.mass;
+        let err = sim.reset_indices(&[0, 9], None, None, None, true, true, true);
+        assert!(err.is_err(), "Expected out-of-bounds reset_indices([0, 9]) to fail");
+
+        // Neither state nor RNG of env 0 may have changed!
+        assert_eq!(sim.envs[0].quad.state.pos_ned, pos0_before);
+        assert_eq!(sim.envs[0].quad.spec.mass, mass0_before);
+        let m_sim = sim.envs[0].step_control(acts[0], ControlMode::Ctbr, 0.004, 5);
+        let m_ctrl = ctrl_sim.envs[0].step_control(acts[0], ControlMode::Ctbr, 0.004, 5);
+        assert_eq!(m_sim.accel_frd, m_ctrl.accel_frd);
+        assert_eq!(m_sim.gyro_frd, m_ctrl.gyro_frd);
     }
 }

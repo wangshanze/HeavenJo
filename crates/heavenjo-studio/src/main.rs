@@ -319,6 +319,45 @@ fn render_inline_legend_row(ui: &mut egui::Ui, items: &[(&str, Color32, String)]
     });
 }
 
+/// Format a manual setpoint text value with at least `min_dec` decimal places while
+/// losslessly preserving finer user-entered precision (e.g. `0.05`, `0.005`) across blur,
+/// display, and recommit cycles.
+fn format_setpoint_text(val: f64, min_dec: usize) -> String {
+    let v = if !val.is_finite() || val.abs() < 1e-12 {
+        0.0
+    } else {
+        val
+    };
+    let base = format!("{:.*}", min_dec, v);
+    if let Ok(reparsed) = base.parse::<f64>() {
+        if (reparsed - v).abs() <= 1e-9 {
+            return base;
+        }
+    }
+    let mut s = format!("{:.6}", v);
+    while s.contains('.') && s.ends_with('0') {
+        let frac_len = s.split('.').nth(1).map(|f| f.len()).unwrap_or(0);
+        if frac_len <= min_dec {
+            break;
+        }
+        s.pop();
+    }
+    if s.ends_with('.') {
+        s.pop();
+    }
+    s
+}
+
+/// Parse, clamp, and canonically reformat a manual setpoint field on blur / Enter commit.
+fn commit_setpoint_text(val: &mut f64, text: &mut String, lo: f64, hi: f64, min_dec: usize) {
+    if let Ok(parsed) = text.trim().parse::<f64>() {
+        if parsed.is_finite() {
+            *val = parsed.clamp(lo, hi);
+        }
+    }
+    *text = format_setpoint_text(*val, min_dec);
+}
+
 fn flat_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
     let fill = if active { C_ACCENT } else { C_BTN_BG };
     let stroke_col = if active { Color32::from_rgb(70, 142, 255) } else { C_BORDER_HI };
@@ -761,7 +800,7 @@ impl HeavenJoApp {
         match self.control_mode {
             ControlMode::Position => if idx == 3 { 1 } else { 2 },
             ControlMode::Velocity => if idx == 3 { 1 } else { 2 },
-            ControlMode::Attitude => if idx == 0 { 2 } else { 1 },
+            ControlMode::Attitude => 2,
             _ => if idx == 0 { 2 } else { 1 },
         }
     }
@@ -769,7 +808,7 @@ impl HeavenJoApp {
     fn sync_sp_texts(&mut self) {
         for i in 0..4 {
             let dec = self.sp_decimals(i);
-            self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+            self.sp_text[i] = format_setpoint_text(self.sp[i], dec);
         }
     }
 
@@ -1867,9 +1906,9 @@ impl HeavenJoApp {
                         ],
                         ControlMode::Attitude => [
                             ("Thrust", "", 0.0, 1.0, 0.02, 2),
-                            ("Roll", "°", -45.0, 45.0, 2.0, 1),
-                            ("Pitch", "°", -45.0, 45.0, 2.0, 1),
-                            ("Yaw", "°", -180.0, 180.0, 5.0, 1),
+                            ("Roll", "°", -45.0, 45.0, 2.0, 2),
+                            ("Pitch", "°", -45.0, 45.0, 2.0, 2),
+                            ("Yaw", "°", -180.0, 180.0, 5.0, 2),
                         ],
                         _ => [
                             ("Thrust c", "m/s²", 0.0, self.spec.max_specific_thrust(), 0.25, 2),
@@ -1898,7 +1937,7 @@ impl HeavenJoApp {
                                     .clicked()
                                 {
                                     self.sp[i] = (self.sp[i] - step).clamp(lo, hi);
-                                    self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+                                    self.sp_text[i] = format_setpoint_text(self.sp[i], dec);
                                 }
 
                                 let unit_w = if unit.is_empty() { 0.0 } else { 34.0 };
@@ -1911,10 +1950,7 @@ impl HeavenJoApp {
                                 );
                                 let enter_pressed = resp.lost_focus() || (resp.has_focus() && ui.input(|inp| inp.key_pressed(egui::Key::Enter)));
                                 if enter_pressed {
-                                    if let Ok(parsed) = self.sp_text[i].trim().parse::<f64>() {
-                                        self.sp[i] = parsed.clamp(lo, hi);
-                                    }
-                                    self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+                                    commit_setpoint_text(&mut self.sp[i], &mut self.sp_text[i], lo, hi, dec);
                                 }
 
                                 if ui
@@ -1928,7 +1964,7 @@ impl HeavenJoApp {
                                     .clicked()
                                 {
                                     self.sp[i] = (self.sp[i] + step).clamp(lo, hi);
-                                    self.sp_text[i] = format!("{:.*}", dec, self.sp[i]);
+                                    self.sp_text[i] = format_setpoint_text(self.sp[i], dec);
                                 }
 
                                 if !unit.is_empty() {
@@ -2859,5 +2895,38 @@ mod tests {
         assert!(plotted_peak_roll > 8.0, "Expected >8 deg roll response, got {plotted_peak_roll}");
         let (lo_n, hi_n) = compute_rpy_y_bounds(&rpy_buf);
         assert!(lo_n <= 0.0 && hi_n >= plotted_peak_roll, "Bounds ({lo_n}, {hi_n}) failed to frame peak {plotted_peak_roll}");
+    }
+
+    #[test]
+    fn test_manual_attitude_preserves_005_deg_on_blur_display_and_recommit() {
+        let mut val = 0.0_f64;
+        let mut text = "0.05".to_string();
+
+        // First commit (blur): preserves exact 0.05 and displays "0.05"
+        commit_setpoint_text(&mut val, &mut text, -45.0, 45.0, 2);
+        assert!((val - 0.05).abs() < 1e-12, "Expected 0.05 after blur, got {val}");
+        assert_eq!(text, "0.05");
+
+        // Second commit (re-focus & blur / Enter without editing): must remain exact 0.05
+        commit_setpoint_text(&mut val, &mut text, -45.0, 45.0, 2);
+        assert!((val - 0.05).abs() < 1e-12, "Expected 0.05 after recommit, got {val}");
+        assert_eq!(text, "0.05");
+
+        // Negative & finer precision (e.g. -0.05 and 0.005) also round-trip losslessly
+        let mut val_neg = 0.0_f64;
+        let mut text_neg = "-0.05".to_string();
+        commit_setpoint_text(&mut val_neg, &mut text_neg, -45.0, 45.0, 2);
+        assert!((val_neg + 0.05).abs() < 1e-12);
+        assert_eq!(text_neg, "-0.05");
+        commit_setpoint_text(&mut val_neg, &mut text_neg, -45.0, 45.0, 2);
+        assert!((val_neg + 0.05).abs() < 1e-12);
+
+        let mut val_fine = 0.0_f64;
+        let mut text_fine = "0.005".to_string();
+        commit_setpoint_text(&mut val_fine, &mut text_fine, -45.0, 45.0, 1);
+        assert!((val_fine - 0.005).abs() < 1e-12);
+        assert_eq!(text_fine, "0.005");
+        commit_setpoint_text(&mut val_fine, &mut text_fine, -45.0, 45.0, 1);
+        assert!((val_fine - 0.005).abs() < 1e-12);
     }
 }

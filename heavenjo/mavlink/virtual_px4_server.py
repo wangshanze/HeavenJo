@@ -111,21 +111,17 @@ class VirtualPX4Server:
         self._rs.stop()
 
     def poll(self, state: QuadState) -> Tuple[ControlMode, np.ndarray, bool]:
-        owner = getattr(state, "_rust_owner", None)
-        if owner is not None:
-            mode_s, act, armed = self._rs.poll_from_dynamics(owner)
-        else:
-            mode_s, act, armed = self._rs.poll_state(
-                [float(x) for x in state.pos_ned],
-                [float(x) for x in state.vel_ned],
-                [float(x) for x in state.quat_frd_to_ned],
-                [float(x) for x in state.omega_frd],
-                float(state.battery_soc),
-                float(state.battery_voltage),
-                float(state.sim_time),
-                bool(state.armed),
-                bool(state.on_ground),
-            )
+        mode_s, act, armed = self._rs.poll_state(
+            [float(x) for x in state.pos_ned],
+            [float(x) for x in state.vel_ned],
+            [float(x) for x in state.quat_frd_to_ned],
+            [float(x) for x in state.omega_frd],
+            float(state.battery_soc),
+            float(state.battery_voltage),
+            float(state.sim_time),
+            bool(state.armed),
+            bool(state.on_ground),
+        )
         mode = ControlMode(mode_s)
         arr = np.array(act, dtype=np.float64)
         if mode != ControlMode.ATTITUDE:

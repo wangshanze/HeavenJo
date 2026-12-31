@@ -15,7 +15,7 @@ use numpy::{
     IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
     PyReadwriteArray1, PyReadwriteArray2, PyUntypedArrayMethods,
 };
-use pyo3::exceptions::{PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -298,6 +298,10 @@ impl RustQuadDynamics {
         self.quad.crash_cfg = serde_json::from_str::<CrashConfig>(crash_cfg_json)
             .map_err(|e| PyValueError::new_err(format!("Invalid CrashConfig JSON: {e}")))?;
         Ok(())
+    }
+
+    fn reseed(&mut self, seed: u64) {
+        self.rng = SimRng::from_seed(seed);
     }
 
     #[pyo3(signature = (pos_ned=[0.0, 0.0, -1.5], vel_ned=[0.0, 0.0, 0.0], quat=[1.0, 0.0, 0.0, 0.0], hover_init=true, armed=true, battery_soc=1.0))]
@@ -781,6 +785,10 @@ impl RustQuadSim {
         self.ctrl.reset(self.quad.state.euler_rpy()[2]);
     }
 
+    fn reseed(&mut self, seed: u64) {
+        self.rng = SimRng::from_seed(seed);
+    }
+
     #[pyo3(signature = (action, mode="ctbr", dt_phys=0.004))]
     fn compute_motor_commands(
         &mut self,
@@ -1038,7 +1046,7 @@ impl RustBatchQuadSim {
     #[allow(clippy::too_many_arguments)]
     fn reset_indices(
         &mut self,
-        indices: Vec<usize>,
+        indices: Vec<isize>,
         positions: Option<PyReadonlyArray2<f64>>,
         velocities: Option<PyReadonlyArray2<f64>>,
         yaws: Option<PyReadonlyArray1<f64>>,
@@ -1046,9 +1054,19 @@ impl RustBatchQuadSim {
         armed: bool,
         randomize: Option<bool>,
     ) -> PyResult<()> {
+        let n = self.inner.len();
+        let mut valid_indices = Vec::with_capacity(indices.len());
+        for idx in indices {
+            if idx < 0 || (idx as usize) >= n {
+                return Err(PyIndexError::new_err(format!(
+                    "reset_indices index {idx} is out of bounds for num_envs={n}"
+                )));
+            }
+            valid_indices.push(idx as usize);
+        }
         let pos_slice = match positions.as_ref() {
             Some(arr) => {
-                if arr.shape()[0] != indices.len() || arr.shape()[1] != 3 {
+                if arr.shape()[0] != valid_indices.len() || arr.shape()[1] != 3 {
                     return Err(PyValueError::new_err("positions must have shape (len(indices), 3)"));
                 }
                 Some(
@@ -1060,7 +1078,7 @@ impl RustBatchQuadSim {
         };
         let vel_slice = match velocities.as_ref() {
             Some(arr) => {
-                if arr.shape()[0] != indices.len() || arr.shape()[1] != 3 {
+                if arr.shape()[0] != valid_indices.len() || arr.shape()[1] != 3 {
                     return Err(PyValueError::new_err("velocities must have shape (len(indices), 3)"));
                 }
                 Some(
@@ -1072,7 +1090,7 @@ impl RustBatchQuadSim {
         };
         let yaw_slice = match yaws.as_ref() {
             Some(arr) => {
-                if arr.shape()[0] != indices.len() {
+                if arr.shape()[0] != valid_indices.len() {
                     return Err(PyValueError::new_err("yaws must have length len(indices)"));
                 }
                 Some(
@@ -1083,9 +1101,17 @@ impl RustBatchQuadSim {
             None => None,
         };
         let rand_flag = randomize.unwrap_or(self.inner.domain_rand.enabled);
-        self.inner.reset_indices(
-            &indices, pos_slice, vel_slice, yaw_slice, hover_init, armed, rand_flag,
-        );
+        self.inner
+            .reset_indices(
+                &valid_indices,
+                pos_slice,
+                vel_slice,
+                yaw_slice,
+                hover_init,
+                armed,
+                rand_flag,
+            )
+            .map_err(PyIndexError::new_err)?;
         Ok(())
     }
 

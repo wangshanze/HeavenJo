@@ -107,6 +107,10 @@ class Quad6DoF:
         self.state = QuadState.from_rust_dict(self._rs.state_dict(), owner=self._rs)
         return self.state
 
+    def reseed(self, seed: int) -> None:
+        """Deterministically reseed the Rust sensor PRNG."""
+        self._rs.reseed(int(seed) & 0xFFFFFFFFFFFFFFFF)
+
     def reset(
         self,
         pos_ned: Optional[np.ndarray] = None,
