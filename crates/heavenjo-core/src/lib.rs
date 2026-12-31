@@ -10,7 +10,7 @@ pub mod soft_px4;
 pub mod thrust_mapper;
 pub mod vec_env;
 
-pub use airframes::{AirframeSpec, BatteryConfig, PX4Gains, RotorSpec};
+pub use airframes::{AirframeSpec, BatteryConfig, PX4Gains, RotorSpec, BUILTIN_AIRFRAME_NAMES, MAX_ROTORS};
 pub use domain_rand::{DomainRandConfig, SampledDomainParams};
 pub use frames::{Quat, Vec3, GRAVITY};
 pub use mavlink::{
@@ -34,45 +34,47 @@ mod tests {
     use std::time::Instant;
 
     #[test]
-    fn test_x500_and_iris_hover_and_calibration() {
-        for name in ["x500", "iris"] {
+    fn test_all_builtin_airframes_hover_flight_and_calibration() {
+        for &name in AirframeSpec::list_builtin() {
             let spec = AirframeSpec::from_name(name).unwrap();
+            let n_rot = spec.num_rotors();
             let mut quad = Quad6DoF::new(spec.clone());
             let mut ctrl = SoftPX4Controller::new(&spec);
 
             // 1. Exact hover equilibrium over 2.0s (500 RK4 steps)
             quad.reset([0.0, 0.0, -2.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], true, true);
-            let u_hov = [spec.hover_throttle(); 4];
+            let u_hov = [spec.hover_throttle(); MAX_ROTORS];
             for _ in 0..500 {
-                quad.step(u_hov, 0.004);
+                quad.step(&u_hov[..n_rot], 0.004);
             }
             let drift = frames::v3_norm(frames::v3_sub(quad.state.pos_ned, [0.0, 0.0, -2.0]));
             assert!(drift < 1e-6, "{name} hover drift too high: {drift}");
 
-            // 2. Ground takeoff -> [2.0, -1.0, -2.0], yaw=45 deg in 7.0s
+            // 2. Ground takeoff -> [2.0, -1.0, -2.0], yaw=45 deg in 12.0s (allows high-drag airframes like px4vision to settle)
             quad.reset([0.0, 0.0, 0.0], [0.0; 3], [1.0, 0.0, 0.0, 0.0], false, true);
             ctrl.reset(0.0);
             let act = [2.0, -1.0, -2.0, 45.0_f64.to_radians(), 0.0];
-            for _ in 0..1750 {
-                let u = ctrl.compute_motor_commands(&quad.state, act, ControlMode::Position, 0.004);
-                quad.step(u, 0.004);
+            for _ in 0..3000 {
+                let u = ctrl.compute_motor_commands(&quad.state, &act, ControlMode::Position, 0.004);
+                quad.step(&u[..n_rot], 0.004);
             }
             let pos_err = frames::v3_norm(frames::v3_sub(quad.state.pos_ned, [2.0, -1.0, -2.0]));
             assert!(pos_err < 0.05, "{name} takeoff waypoint error too large: {pos_err}");
 
             // 3. Unified CTBR vs CTBR_NORM vs ATTITUDE vs MOTOR exact hover equivalence (10.0s!)
             let cal = spec.hover_calibration(None);
-            for (label, mode, act) in [
-                ("CTBR", ControlMode::Ctbr, [GRAVITY, 0.0, 0.0, 0.0, 0.0]),
-                ("CTBR_NORM", ControlMode::CtbrNorm, [cal.hover_thrust_norm, 0.0, 0.0, 0.0, 0.0]),
-                ("ATTITUDE", ControlMode::Attitude, [cal.hover_thrust_norm, 0.0, 0.0, 0.0, f64::NAN]),
-                ("MOTOR", ControlMode::Motor, [cal.hover_motor_cmd, cal.hover_motor_cmd, cal.hover_motor_cmd, cal.hover_motor_cmd, 0.0]),
+            let motor_act = [cal.hover_motor_cmd; MAX_ROTORS];
+            for (label, mode, act_slice) in [
+                ("CTBR", ControlMode::Ctbr, &[GRAVITY, 0.0, 0.0, 0.0, 0.0][..]),
+                ("CTBR_NORM", ControlMode::CtbrNorm, &[cal.hover_thrust_norm, 0.0, 0.0, 0.0, 0.0][..]),
+                ("ATTITUDE", ControlMode::Attitude, &[cal.hover_thrust_norm, 0.0, 0.0, 0.0, f64::NAN][..]),
+                ("MOTOR", ControlMode::Motor, &motor_act[..n_rot]),
             ] {
                 quad.reset([0.0, 0.0, -1.5], [0.0; 3], [1.0, 0.0, 0.0, 0.0], true, true);
                 ctrl.reset(0.0);
                 for _ in 0..2500 {
-                    let u = ctrl.compute_motor_commands(&quad.state, act, mode, 0.004);
-                    quad.step(u, 0.004);
+                    let u = ctrl.compute_motor_commands(&quad.state, act_slice, mode, 0.004);
+                    quad.step(&u[..n_rot], 0.004);
                 }
                 let z_drift = (quad.state.pos_ned[2] - (-1.5)).abs();
                 assert!(z_drift < 1e-5, "{name} {label} 10s hover drift too large: {z_drift}");
@@ -89,8 +91,8 @@ mod tests {
         let n = 50_000;
         let t0 = Instant::now();
         for _ in 0..n {
-            let u = ctrl.compute_motor_commands(&quad.state, [2.0, 0.0, 0.0, 0.0, 0.0], ControlMode::Velocity, 0.004);
-            quad.step(u, 0.004);
+            let u = ctrl.compute_motor_commands(&quad.state, &[2.0, 0.0, 0.0, 0.0, 0.0], ControlMode::Velocity, 0.004);
+            quad.step(&u, 0.004);
         }
         let dt = t0.elapsed().as_secs_f64();
         let steps_per_sec = (n as f64) / dt;
@@ -101,7 +103,7 @@ mod tests {
 
     #[test]
     fn test_touchdown_imu_impulse_conservation() {
-        for name in ["x500", "iris"] {
+        for &name in AirframeSpec::list_builtin() {
             let spec = AirframeSpec::from_name(name).unwrap();
             let mut quad = Quad6DoF::new(spec.clone());
             // Start 0.05m above ground descending at +0.65 m/s (typical PX4 landing speed)
@@ -111,7 +113,7 @@ mod tests {
             let mut dv_imu_z = 0.0;
             let mut peak_imu_g = 0.0_f64;
             for _ in 0..250 {
-                let st = quad.step([0.0; 4], dt);
+                let st = quad.step(&[0.0; MAX_ROTORS], dt);
                 dv_imu_z += (st.imu_accel_frd[2] + GRAVITY) * dt;
                 peak_imu_g = peak_imu_g.max(st.imu_accel_frd[2].abs() / GRAVITY);
             }
@@ -136,7 +138,7 @@ mod tests {
 
     #[test]
     fn test_extreme_ground_contact_freefall_tilted_horizontal_and_timesteps() {
-        for name in ["x500", "iris"] {
+        for &name in AirframeSpec::list_builtin() {
             let spec = AirframeSpec::from_name(name).unwrap();
 
             // 1. 0.5m and 2.0m motor-off free-fall: true IMU unclipped (>16g), sensor IMU clipped at ±16g, crash flagged
@@ -150,7 +152,7 @@ mod tests {
                 let mut peak_meas_g = 0.0_f64;
                 let mut saw_sat = false;
                 for _ in 0..500 {
-                    let st = quad.step([0.0; 4], 0.004);
+                    let st = quad.step(&[0.0; MAX_ROTORS], 0.004);
                     assert!(st.pos_ned.iter().all(|v| v.is_finite()));
                     assert!(st.vel_ned.iter().all(|v| v.is_finite()));
                     assert!(st.imu_accel_frd.iter().all(|v| v.is_finite()));
@@ -173,7 +175,7 @@ mod tests {
                 let q0 = frames::euler_to_quat(25.0_f64.to_radians(), 15.0_f64.to_radians(), 0.0);
                 quad.reset([0.0, 0.0, -0.35], [3.5, -1.5, 1.2], q0, false, false);
                 for _ in 0..750 {
-                    let st = quad.step([0.0; 4], 0.004);
+                    let st = quad.step(&[0.0; MAX_ROTORS], 0.004);
                     assert!(st.pos_ned.iter().all(|v| v.is_finite()));
                     assert!(st.vel_ned.iter().all(|v| v.is_finite()));
                     assert!(st.omega_frd.iter().all(|v| v.is_finite()));
@@ -189,7 +191,7 @@ mod tests {
                 quad.reset([0.0, 0.0, z0], [1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], false, false);
                 let n_steps = (1.5 / dt).round() as usize;
                 for _ in 0..n_steps {
-                    let st = quad.step([0.0; 4], dt);
+                    let st = quad.step(&[0.0; MAX_ROTORS], dt);
                     assert!(st.pos_ned.iter().all(|v| v.is_finite()));
                     assert!(st.vel_ned.iter().all(|v| v.is_finite()));
                 }

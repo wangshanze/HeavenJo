@@ -2,7 +2,7 @@
 
 use std::f64::consts::PI;
 
-use crate::airframes::{AirframeSpec, PX4Gains};
+use crate::airframes::{AirframeSpec, PX4Gains, MAX_ROTORS};
 use crate::frames::{
     euler_to_quat, mat3_t_mul_v3, normalize_quat, quat_conjugate, quat_multiply, quat_to_rotmat,
     rotmat_to_quat, v3_cross, v3_dot, v3_norm, wrap_pi, Quat, Vec3, GRAVITY,
@@ -22,70 +22,97 @@ pub enum ControlMode {
 
 #[derive(Debug, Clone, Copy)]
 pub struct PX4ControlAllocator {
-    mix: [[f64; 4]; 4], // mix[rotor_i][axis: roll, pitch, yaw, thrust]
+    pub num_rotors: usize,
+    mix: [[f64; 4]; MAX_ROTORS], // mix[rotor_i][axis: roll, pitch, yaw, thrust]
 }
 
 impl PX4ControlAllocator {
     pub fn new(spec: &AirframeSpec) -> Self {
-        // Exact 4x4 geometric effectiveness matrix B: [roll, pitch, yaw, thrust] x 4 rotors
-        let mut b = [[0.0_f64; 4]; 4];
-        for i in 0..4 {
+        // Exact 4xN geometric effectiveness matrix B: [roll, pitch, yaw, thrust] x N rotors
+        // Moore-Penrose pseudo-inverse: B^+ = B^T (B B^T)^-1 (exact inverse for N=4, min-norm for N=6,8)
+        let n = spec.num_rotors();
+        let mut b = [[0.0_f64; MAX_ROTORS]; 4];
+        for i in 0..n {
             let [px, py, _] = spec.rotors[i].pos_frd;
             b[0][i] = -py;
             b[1][i] = px;
             b[2][i] = spec.rotors[i].ca_km;
             b[3][i] = 1.0;
         }
-        let mut inv = invert_4x4(b);
+        // Compute 4x4 Gram matrix G = B * B^T
+        let mut g = [[0.0_f64; 4]; 4];
+        for r in 0..4 {
+            for c in 0..4 {
+                let mut sum = 0.0;
+                for i in 0..n {
+                    sum += b[r][i] * b[c][i];
+                }
+                g[r][c] = sum;
+            }
+        }
+        let g_inv = invert_4x4(g);
+
+        // Compute mix = B^T * G^-1 (N x 4)
+        let mut mix = [[0.0_f64; 4]; MAX_ROTORS];
+        for i in 0..n {
+            for c in 0..4 {
+                let mut sum = 0.0;
+                for k in 0..4 {
+                    sum += b[k][i] * g_inv[k][c];
+                }
+                mix[i][c] = sum;
+            }
+        }
 
         // PX4 normalizeControlAllocationMatrix:
         // roll, pitch, yaw columns -> max|delta| = 0.5; thrust column -> mean = 1.0
         for col in 0..3 {
-            let max_abs = (0..4).map(|r| inv[r][col].abs()).fold(0.0_f64, f64::max);
+            let max_abs = (0..n).map(|r| mix[r][col].abs()).fold(0.0_f64, f64::max);
             if max_abs > 1e-9 {
                 let s = 0.5 / max_abs;
-                for r in 0..4 {
-                    inv[r][col] *= s;
+                for r in 0..n {
+                    mix[r][col] *= s;
                 }
             }
         }
-        let mean_t = (0..4).map(|r| inv[r][3]).sum::<f64>() * 0.25;
+        let mean_t = (0..n).map(|r| mix[r][3]).sum::<f64>() / (n.max(1) as f64);
         if mean_t.abs() > 1e-9 {
-            for r in 0..4 {
-                inv[r][3] /= mean_t;
+            for r in 0..n {
+                mix[r][3] /= mean_t;
             }
         }
-        Self { mix: inv }
+        Self { num_rotors: n, mix }
     }
 
     #[inline]
-    pub fn allocate(&self, torque_norm: Vec3, thrust_norm: f64) -> [f64; 4] {
+    pub fn allocate(&self, torque_norm: Vec3, thrust_norm: f64) -> [f64; MAX_ROTORS] {
+        let n = self.num_rotors;
         let thr = thrust_norm.clamp(0.0, 1.0);
-        let mut u_base = [0.0_f64; 4];
-        let mut t_yaw = [0.0_f64; 4];
-        for i in 0..4 {
+        let mut u_base = [0.0_f64; MAX_ROTORS];
+        let mut t_yaw = [0.0_f64; MAX_ROTORS];
+        for i in 0..n {
             u_base[i] = self.mix[i][3] * thr + self.mix[i][0] * torque_norm[0] + self.mix[i][1] * torque_norm[1];
             t_yaw[i] = self.mix[i][2] * torque_norm[2];
         }
 
-        // Priority desaturation preserving roll/pitch authority
-        let u_max = u_base.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let u_min = u_base.iter().copied().fold(f64::INFINITY, f64::min);
+        // Priority desaturation preserving roll/pitch authority across active rotors 0..n
+        let u_max = u_base[..n].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let u_min = u_base[..n].iter().copied().fold(f64::INFINITY, f64::min);
         if u_max > 1.0 {
-            for v in &mut u_base {
+            for v in &mut u_base[..n] {
                 *v -= u_max - 1.0;
             }
         } else if u_min < 0.0 {
-            for v in &mut u_base {
+            for v in &mut u_base[..n] {
                 *v -= u_min;
             }
         }
-        for v in &mut u_base {
+        for v in &mut u_base[..n] {
             *v = v.clamp(0.0, 1.0);
         }
 
         let mut alpha = 1.0_f64;
-        for i in 0..4 {
+        for i in 0..n {
             let full = u_base[i] + t_yaw[i];
             if full > 1.0 && t_yaw[i] > 1e-9 {
                 alpha = alpha.min((1.0 - u_base[i]) / t_yaw[i]);
@@ -95,12 +122,11 @@ impl PX4ControlAllocator {
         }
         alpha = alpha.clamp(0.0, 1.0);
 
-        [
-            (u_base[0] + alpha * t_yaw[0]).clamp(0.0, 1.0),
-            (u_base[1] + alpha * t_yaw[1]).clamp(0.0, 1.0),
-            (u_base[2] + alpha * t_yaw[2]).clamp(0.0, 1.0),
-            (u_base[3] + alpha * t_yaw[3]).clamp(0.0, 1.0),
-        ]
+        let mut out = [0.0_f64; MAX_ROTORS];
+        for i in 0..n {
+            out[i] = (u_base[i] + alpha * t_yaw[i]).clamp(0.0, 1.0);
+        }
+        out
     }
 }
 
@@ -364,38 +390,43 @@ impl SoftPX4Controller {
     /// Allocate normalized torque + normalized collective thrust `T_norm` in `[0, 1]`
     /// and apply PX4's `FunctionMotors` (`THR_MDL_FAC`) thrust-to-motor inverse ONCE per rotor.
     #[inline]
-    pub fn allocate_to_motor_commands(&self, torque_norm: Vec3, thrust_norm: f64) -> [f64; 4] {
+    pub fn allocate_to_motor_commands(&self, torque_norm: Vec3, thrust_norm: f64) -> [f64; MAX_ROTORS] {
         let rotor_thrusts = self.allocator.allocate(torque_norm, thrust_norm);
-        [
-            self.thrust_mapper.px4_thrust_to_motor_cmd(rotor_thrusts[0]),
-            self.thrust_mapper.px4_thrust_to_motor_cmd(rotor_thrusts[1]),
-            self.thrust_mapper.px4_thrust_to_motor_cmd(rotor_thrusts[2]),
-            self.thrust_mapper.px4_thrust_to_motor_cmd(rotor_thrusts[3]),
-        ]
+        let mut out = [0.0; MAX_ROTORS];
+        for i in 0..self.allocator.num_rotors {
+            out[i] = self.thrust_mapper.px4_thrust_to_motor_cmd(rotor_thrusts[i]);
+        }
+        out
     }
 
-    pub fn compute_motor_commands(&mut self, state: &QuadState, action: [f64; 5], mode: ControlMode, dt: f64) -> [f64; 4] {
+    pub fn compute_motor_commands(&mut self, state: &QuadState, action: &[f64], mode: ControlMode, dt: f64) -> [f64; MAX_ROTORS] {
+        let a0 = action.first().copied().unwrap_or(0.0);
+        let a1 = action.get(1).copied().unwrap_or(0.0);
+        let a2 = action.get(2).copied().unwrap_or(0.0);
+        let a3 = action.get(3).copied().unwrap_or(0.0);
+        let a4 = action.get(4).copied().unwrap_or(f64::NAN);
         match mode {
-            ControlMode::Motor => [
-                action[0].clamp(0.0, 1.0),
-                action[1].clamp(0.0, 1.0),
-                action[2].clamp(0.0, 1.0),
-                action[3].clamp(0.0, 1.0),
-            ],
+            ControlMode::Motor => {
+                let mut out = [0.0; MAX_ROTORS];
+                for i in 0..self.allocator.num_rotors {
+                    out[i] = action.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                }
+                out
+            }
             ControlMode::Position => {
-                self.yaw_sp = action[3];
-                let v_sp = self.position_control(state.pos_ned, [action[0], action[1], action[2]]);
+                self.yaw_sp = a3;
+                let v_sp = self.position_control(state.pos_ned, [a0, a1, a2]);
                 let (q_sp, thr_norm) = self.velocity_control(state.vel_ned, v_sp, self.yaw_sp, dt, state.battery_voltage);
                 let r_sp = self.attitude_control(state.quat_frd_to_ned, q_sp, 0.0);
                 let tq = self.rate_control(state.omega_frd, r_sp, dt);
                 self.allocate_to_motor_commands(tq, thr_norm)
             }
             ControlMode::Velocity => {
-                let yaw_rate = action[3];
+                let yaw_rate = a3;
                 self.yaw_sp = wrap_pi(self.yaw_sp + yaw_rate * dt);
                 let (q_sp, thr_norm) = self.velocity_control(
                     state.vel_ned,
-                    [action[0], action[1], action[2]],
+                    [a0, a1, a2],
                     self.yaw_sp,
                     dt,
                     state.battery_voltage,
@@ -406,14 +437,14 @@ impl SoftPX4Controller {
             }
             ControlMode::Attitude => {
                 // `action[0]` is PX4 normalized collective thrust T_norm in [0, 1]
-                let thr_norm = action[0].clamp(0.0, 1.0);
+                let thr_norm = a0.clamp(0.0, 1.0);
                 // If action[4] is finite & unit-norm with action[1..5], treat as quat; else Euler [r, p, y]
-                let q_sp = if action[4].is_finite()
-                    && (action[1] * action[1] + action[2] * action[2] + action[3] * action[3] + action[4] * action[4] - 1.0).abs() < 0.05
+                let q_sp = if a4.is_finite()
+                    && (a1 * a1 + a2 * a2 + a3 * a3 + a4 * a4 - 1.0).abs() < 0.05
                 {
-                    normalize_quat([action[1], action[2], action[3], action[4]])
+                    normalize_quat([a1, a2, a3, a4])
                 } else {
-                    euler_to_quat(action[1], action[2], action[3])
+                    euler_to_quat(a1, a2, a3)
                 };
                 let r_sp = self.attitude_control(state.quat_frd_to_ned, q_sp, 0.0);
                 let tq = self.rate_control(state.omega_frd, r_sp, dt);
@@ -423,22 +454,22 @@ impl SoftPX4Controller {
                 // Physical CTBR: [c_mps2, wx, wy, wz] -> normalized [-T_norm, wx, wy, wz]
                 let m = self
                     .thrust_mapper
-                    .map_ctbr_to_px4(action[0], action[1], action[2], action[3], state.battery_voltage);
+                    .map_ctbr_to_px4(a0, a1, a2, a3, state.battery_voltage);
                 let tq = self.rate_control(state.omega_frd, [m[1], m[2], m[3]], dt);
                 self.allocate_to_motor_commands(tq, -m[0])
             }
             ControlMode::CtbrNorm => {
                 // PX4 normalized CTBR: [T_norm in 0..1, wx, wy, wz] (identical to SET_ATTITUDE_TARGET)
-                let thr_norm = action[0].clamp(0.0, 1.0);
+                let thr_norm = a0.clamp(0.0, 1.0);
                 let lim = [
                     self.gains.mc_rollrate_max_deg.to_radians(),
                     self.gains.mc_pitchrate_max_deg.to_radians(),
                     self.gains.mc_yawrate_max_deg.to_radians(),
                 ];
                 let r_sp = [
-                    action[1].clamp(-lim[0], lim[0]),
-                    action[2].clamp(-lim[1], lim[1]),
-                    action[3].clamp(-lim[2], lim[2]),
+                    a1.clamp(-lim[0], lim[0]),
+                    a2.clamp(-lim[1], lim[1]),
+                    a3.clamp(-lim[2], lim[2]),
                 ];
                 let tq = self.rate_control(state.omega_frd, r_sp, dt);
                 self.allocate_to_motor_commands(tq, thr_norm)

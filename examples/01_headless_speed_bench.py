@@ -33,5 +33,7 @@ def benchmark_headless(airframe: str = "x500", n_steps: int = 2000) -> None:
 
 
 if __name__ == "__main__":
-    benchmark_headless("x500")
-    benchmark_headless("iris")
+    from heavenjo import BUILTIN_AIRFRAMES
+
+    for af in BUILTIN_AIRFRAMES:
+        benchmark_headless(af)

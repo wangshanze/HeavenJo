@@ -1,8 +1,25 @@
-//! Official PX4-Autopilot airframe presets (`x500` 4001_gz_x500 & `iris` 10015_gazebo-classic_iris).
+//! Official PX4-Autopilot airframe presets (single source of truth):
+//! - `x500` (`4001_gz_x500`, 4-rotor 500mm symmetric-X quadrotor)
+//! - `iris` (`10015_gazebo-classic_iris`, 4-rotor wide asymmetric-X quadrotor)
+//! - `px4vision` (`4006_gz_px4vision`, 4-rotor 284mm compact vision quadrotor)
+//! - `typhoon_h480` (`6011_gazebo-classic_typhoon_h480`, 6-rotor hexarotor-X with CGO3 gimbal)
+//! - `qav250` (`4052_holybro_qav250`, 4-rotor 250mm agile FPV racing quadrotor)
 
 use crate::frames::{Vec3, GRAVITY};
 use crate::thrust_mapper::{HoverCalibration, ThrustMapper, ThrustMapperConfig, DEFAULT_THR_MDL_FAC};
 use serde::{Deserialize, Serialize};
+
+/// Maximum supported rotor count for zero-allocation stack storage in RK4 & Rayon hot loops.
+pub const MAX_ROTORS: usize = 8;
+
+/// Built-in official PX4 airframe keys in canonical display order.
+pub const BUILTIN_AIRFRAME_NAMES: [&str; 5] = [
+    "x500",
+    "iris",
+    "px4vision",
+    "typhoon_h480",
+    "qav250",
+];
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct RotorSpec {
@@ -124,19 +141,36 @@ pub struct AirframeSpec {
     pub quad_drag_coeff: Vec3,
     pub collision_radius: f64,
     pub landing_gear_height: f64,
-    pub rotors: [RotorSpec; 4],
+    pub rotors: Vec<RotorSpec>,
     pub thr_mdl_fac: f64,
     pub gains: PX4Gains,
     pub battery: BatteryConfig,
 }
 
 impl AirframeSpec {
+    pub fn num_rotors(&self) -> usize {
+        self.rotors.len().clamp(1, MAX_ROTORS)
+    }
+
+    /// MAVLink `MAV_TYPE` matching this rotor topology (2 = Quadrotor, 13 = Hexarotor, 14 = Octorotor).
+    pub fn mav_type(&self) -> u8 {
+        match self.rotors.len() {
+            6 => 13,
+            8 => 14,
+            _ => 2,
+        }
+    }
+
+    pub fn list_builtin() -> &'static [&'static str] {
+        &BUILTIN_AIRFRAME_NAMES
+    }
+
     pub fn max_specific_thrust(&self) -> f64 {
-        (self.rotors.len() as f64) * self.motor_constant * self.max_rot_velocity * self.max_rot_velocity / self.mass
+        (self.num_rotors() as f64) * self.motor_constant * self.max_rot_velocity * self.max_rot_velocity / self.mass
     }
 
     pub fn hover_rot_velocity(&self) -> f64 {
-        ((self.mass * GRAVITY) / ((self.rotors.len() as f64) * self.motor_constant)).max(0.0).sqrt()
+        ((self.mass * GRAVITY) / ((self.num_rotors() as f64) * self.motor_constant)).max(0.0).sqrt()
     }
 
     /// Hover motor command `u_hover` in `[0, 1]` at nominal voltage (input to `Quad6DoF`).
@@ -207,7 +241,7 @@ impl AirframeSpec {
             quad_drag_coeff: [0.02, 0.02, 0.04],
             collision_radius: 0.34,
             landing_gear_height: 0.08,
-            rotors: [
+            rotors: vec![
                 RotorSpec { pos_frd: [0.174, 0.174, -0.06], spin_dir: 1.0, ca_km: 0.05 },
                 RotorSpec { pos_frd: [-0.174, -0.174, -0.06], spin_dir: 1.0, ca_km: 0.05 },
                 RotorSpec { pos_frd: [0.174, -0.174, -0.06], spin_dir: -1.0, ca_km: -0.05 },
@@ -262,7 +296,7 @@ impl AirframeSpec {
             quad_drag_coeff: [0.015, 0.015, 0.03],
             collision_radius: 0.31,
             landing_gear_height: 0.12,
-            rotors: [
+            rotors: vec![
                 RotorSpec { pos_frd: pts[0], spin_dir: 1.0, ca_km: 0.05 },
                 RotorSpec { pos_frd: pts[1], spin_dir: 1.0, ca_km: 0.05 },
                 RotorSpec { pos_frd: pts[2], spin_dir: -1.0, ca_km: -0.05 },
@@ -283,10 +317,176 @@ impl AirframeSpec {
         }
     }
 
+    /// Holybro PX4Vision Autonomy Dev Kit (`4006_gz_px4vision` + `Tools/simulation/gz/models/px4vision/model.sdf`).
+    pub fn px4vision() -> Self {
+        let mut gains = PX4Gains::default();
+        gains.mc_rollrate_d = 0.0015;
+        gains.mc_pitchrate_d = 0.0015;
+        gains.mc_yawrate_p = 0.30;
+        gains.mpc_xy_vel_max = 5.0;
+        gains.mpc_xy_vel_p_acc = 1.58;
+        gains.mpc_z_vel_p_acc = 5.0;
+        gains.mpc_z_vel_i_acc = 3.0;
+
+        Self {
+            name: "px4vision".to_string(),
+            px4_airframe_id: "4006_gz_px4vision".to_string(),
+            mass: 1.520,
+            inertia_diag: [0.029376, 0.030410, 0.056725],
+            motor_constant: 8.54858e-6,
+            moment_constant: 0.06,
+            max_rot_velocity: 1000.0,
+            idle_rot_velocity: 150.0,
+            time_constant_up: 0.0125,
+            time_constant_down: 0.025,
+            rotor_drag_coeff: 8.06428e-4,
+            rolling_moment_coeff: 1.0e-6,
+            linear_drag_coeff: [0.04, 0.04, 0.06],
+            quad_drag_coeff: [0.015, 0.015, 0.03],
+            collision_radius: 0.24,
+            landing_gear_height: 0.11,
+            rotors: vec![
+                RotorSpec { pos_frd: [0.0935, 0.107, -0.03], spin_dir: 1.0, ca_km: 0.05 },
+                RotorSpec { pos_frd: [-0.0935, -0.107, -0.03], spin_dir: 1.0, ca_km: 0.05 },
+                RotorSpec { pos_frd: [0.0935, -0.107, -0.03], spin_dir: -1.0, ca_km: -0.05 },
+                RotorSpec { pos_frd: [-0.0935, 0.107, -0.03], spin_dir: -1.0, ca_km: -0.05 },
+            ],
+            thr_mdl_fac: 0.3,
+            gains,
+            battery: BatteryConfig {
+                enabled: false,
+                cells: 4,
+                full_voltage: 16.8,
+                nominal_voltage: 14.8,
+                empty_voltage: 14.0,
+                capacity_mah: 3300.0,
+                internal_resistance_ohm: 0.022,
+                hover_current_a: 16.0,
+            },
+        }
+    }
+
+    /// Yuneec Typhoon H480 6-rotor Hexarotor-X (`6011_gazebo-classic_typhoon_h480` + `typhoon_h480.sdf.jinja`).
+    pub fn typhoon_h480() -> Self {
+        let mut gains = PX4Gains::default();
+        gains.mc_roll_p = 9.0;
+        gains.mc_pitch_p = 9.0;
+        gains.mc_rollrate_p = 0.08;
+        gains.mc_rollrate_i = 0.04;
+        gains.mc_rollrate_d = 0.001;
+        gains.mc_pitchrate_p = 0.08;
+        gains.mc_pitchrate_i = 0.04;
+        gains.mc_pitchrate_d = 0.001;
+        gains.mpc_xy_vel_p_acc = 3.0;
+        gains.mpc_xy_vel_i_acc = 4.0;
+
+        Self {
+            name: "typhoon_h480".to_string(),
+            px4_airframe_id: "6011_gazebo-classic_typhoon_h480".to_string(),
+            mass: 2.665,
+            inertia_diag: [0.034618, 0.036752, 0.035117],
+            motor_constant: 8.54858e-6,
+            moment_constant: 0.06,
+            max_rot_velocity: 1500.0,
+            idle_rot_velocity: 100.0,
+            time_constant_up: 0.0125,
+            time_constant_down: 0.025,
+            rotor_drag_coeff: 8.06428e-4,
+            rolling_moment_coeff: 1.0e-6,
+            linear_drag_coeff: [0.06, 0.06, 0.09],
+            quad_drag_coeff: [0.025, 0.025, 0.045],
+            collision_radius: 0.38,
+            landing_gear_height: 0.21,
+            rotors: vec![
+                // Exact PX4 6011 hex-X geometry at typhoon_h480.sdf.jinja arm radius R=0.242705m (CoM-centered FRD)
+                RotorSpec { pos_frd: [0.0, 0.242705, -0.082219], spin_dir: -1.0, ca_km: -0.05 },        // M0 Right (CW)
+                RotorSpec { pos_frd: [0.0, -0.242705, -0.082219], spin_dir: 1.0, ca_km: 0.05 },         // M1 Left (CCW)
+                RotorSpec { pos_frd: [0.210189, -0.121353, -0.082219], spin_dir: -1.0, ca_km: -0.05 },  // M2 Front-Left (CW)
+                RotorSpec { pos_frd: [-0.210189, 0.121353, -0.082219], spin_dir: 1.0, ca_km: 0.05 },    // M3 Back-Right (CCW)
+                RotorSpec { pos_frd: [0.210189, 0.121353, -0.082219], spin_dir: 1.0, ca_km: 0.05 },     // M4 Front-Right (CCW)
+                RotorSpec { pos_frd: [-0.210189, -0.121353, -0.082219], spin_dir: -1.0, ca_km: -0.05 }, // M5 Back-Left (CW)
+            ],
+            thr_mdl_fac: DEFAULT_THR_MDL_FAC,
+            gains,
+            battery: BatteryConfig {
+                enabled: false,
+                cells: 4,
+                full_voltage: 16.8,
+                nominal_voltage: 14.8,
+                empty_voltage: 14.0,
+                capacity_mah: 5400.0,
+                internal_resistance_ohm: 0.020,
+                hover_current_a: 24.0,
+            },
+        }
+    }
+
+    /// Holybro QAV250 250mm Agile FPV Racing Quadrotor (`4052_holybro_qav250`).
+    pub fn qav250() -> Self {
+        let mut gains = PX4Gains::default();
+        gains.mc_roll_p = 8.0;
+        gains.mc_pitch_p = 8.0;
+        gains.mc_yaw_p = 4.0;
+        gains.mc_rollrate_max_deg = 1200.0;
+        gains.mc_pitchrate_max_deg = 1200.0;
+        gains.mc_yawrate_max_deg = 600.0;
+        gains.mc_rollrate_p = 0.076;
+        gains.mc_rollrate_i = 0.30;
+        gains.mc_rollrate_d = 0.0012;
+        gains.mc_pitchrate_p = 0.082;
+        gains.mc_pitchrate_i = 0.35;
+        gains.mc_pitchrate_d = 0.0012;
+        gains.mc_yawrate_p = 0.25;
+        gains.mc_yawrate_i = 0.30;
+        gains.dgyro_cutoff_hz = 45.0;
+        gains.mpc_thr_min = 0.05;
+        gains.mpc_z_vel_i_acc = 1.7;
+
+        Self {
+            name: "qav250".to_string(),
+            px4_airframe_id: "4052_holybro_qav250".to_string(),
+            mass: 0.560,
+            inertia_diag: [0.0029, 0.0033, 0.0056],
+            motor_constant: 1.95e-6,
+            moment_constant: 0.014,
+            max_rot_velocity: 2000.0,
+            idle_rot_velocity: 150.0,
+            time_constant_up: 0.009,
+            time_constant_down: 0.018,
+            rotor_drag_coeff: 3.5e-5,
+            rolling_moment_coeff: 1.0e-6,
+            linear_drag_coeff: [0.025, 0.025, 0.04],
+            quad_drag_coeff: [0.010, 0.010, 0.02],
+            collision_radius: 0.19,
+            landing_gear_height: 0.055,
+            rotors: vec![
+                RotorSpec { pos_frd: [0.0884, 0.0884, -0.025], spin_dir: 1.0, ca_km: 0.05 },
+                RotorSpec { pos_frd: [-0.0884, -0.0884, -0.025], spin_dir: 1.0, ca_km: 0.05 },
+                RotorSpec { pos_frd: [0.0884, -0.0884, -0.025], spin_dir: -1.0, ca_km: -0.05 },
+                RotorSpec { pos_frd: [-0.0884, 0.0884, -0.025], spin_dir: -1.0, ca_km: -0.05 },
+            ],
+            thr_mdl_fac: 0.3,
+            gains,
+            battery: BatteryConfig {
+                enabled: false,
+                cells: 4,
+                full_voltage: 16.8,
+                nominal_voltage: 14.8,
+                empty_voltage: 14.0,
+                capacity_mah: 1500.0,
+                internal_resistance_ohm: 0.018,
+                hover_current_a: 11.0,
+            },
+        }
+    }
+
     pub fn from_name(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
             "x500" => Some(Self::x500()),
             "iris" => Some(Self::iris()),
+            "px4vision" => Some(Self::px4vision()),
+            "typhoon_h480" => Some(Self::typhoon_h480()),
+            "qav250" => Some(Self::qav250()),
             _ => None,
         }
     }

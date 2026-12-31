@@ -11,6 +11,9 @@ from .airframes import (
     SensorNoiseConfig,
     get_airframe_spec,
     make_iris_spec,
+    make_px4vision_spec,
+    make_qav250_spec,
+    make_typhoon_h480_spec,
     make_x500_spec,
 )
 from .frames import (
@@ -75,6 +78,9 @@ __all__ = [
     "frd_to_flu_vec",
     "get_airframe_spec",
     "make_iris_spec",
+    "make_px4vision_spec",
+    "make_qav250_spec",
+    "make_typhoon_h480_spec",
     "make_x500_spec",
     "mujoco_to_ned_pos",
     "mujoco_to_ned_quat",

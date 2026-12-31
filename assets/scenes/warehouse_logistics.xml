@@ -1,0 +1,300 @@
+<mujoco model="heavenjo_warehouse_logistics">
+  <!-- HeavenJo Detailed Indoor Warehouse Logistics Center (32m x 20m x 8.5m, MuJoCo NWU).
+       Features:
+         - Wide inbound/outbound staging aprons & 3 loading dock bays (west wall x=-2)
+         - Main central forklift aisle (y in [-2.1, +2.1]) & cross-aisle (x in [14.0, 16.5])
+         - Multi-tier selective steel pallet racks (varied 3-tier 4.2m & 4-tier 5.6m heights)
+         - Wooden Europallets, cardboard cartons, blue logistics totes, shrink-wrapped loads & crates
+         - Yellow aisle lane markings, zebra crosswalks, dock hazard boxes & overhead LED trusses
+         - Usable spawn at MuJoCo (1.0, 0.0, 1.5) [NED (1.0, 0.0, -1.5)], goal at (24.5, 0.0, 2.2) [NED (24.5, 0.0, -2.2)]
+         - Cutaway south wall & roof in group="1" for crisp unobstructed overview renders -->
+  <compiler angle="degree" autolimits="true"/>
+  <option timestep="0.004" gravity="0 0 -9.80665"/>
+
+  <statistic center="14.0 0.0 2.5" extent="18.0"/>
+
+  <visual>
+    <global offwidth="2560" offheight="1600"/>
+    <quality shadowsize="4096"/>
+    <headlight ambient="0.32 0.33 0.35" diffuse="0.40 0.40 0.42" specular="0.15 0.15 0.16"/>
+    <map znear="0.003" zfar="80"/>
+  </visual>
+
+  <asset>
+    <texture name="wh_sky" type="skybox" builtin="gradient" rgb1="0.22 0.24 0.27" rgb2="0.14 0.15 0.18" width="512" height="512"/>
+    <texture name="wh_floor_tex" type="2d" builtin="checker" rgb1="0.42 0.44 0.46" rgb2="0.39 0.41 0.43" width="512" height="512" mark="edge" markrgb="0.34 0.36 0.38"/>
+    <material name="wh_floor_mat" texture="wh_floor_tex" texrepeat="16 10" texuniform="true" reflectance="0.10" specular="0.25" shininess="0.35"/>
+
+    <material name="wh_wall" rgba="0.76 0.77 0.75 1" specular="0.08" shininess="0.15"/>
+    <material name="wh_wall_dado" rgba="0.32 0.35 0.39 1" specular="0.12" shininess="0.20"/>
+    <material name="wh_steel_dark" rgba="0.22 0.24 0.27 1" specular="0.45" shininess="0.50"/>
+    <material name="wh_dock_door" rgba="0.62 0.65 0.68 1" specular="0.25" shininess="0.30"/>
+    <material name="wh_dock_plate" rgba="0.28 0.30 0.32 1" specular="0.50" shininess="0.45"/>
+
+    <!-- Industrial selective racking & safety markings -->
+    <material name="wh_rack_blue" rgba="0.10 0.32 0.64 1" specular="0.35" shininess="0.45"/>
+    <material name="wh_rack_orange" rgba="0.92 0.40 0.08 1" specular="0.30" shininess="0.40"/>
+    <material name="wh_yellow" rgba="0.95 0.76 0.10 1" specular="0.15" shininess="0.25"/>
+    <material name="wh_green_lane" rgba="0.16 0.56 0.30 1" specular="0.10" shininess="0.20"/>
+    <material name="wh_white_mark" rgba="0.92 0.93 0.94 1" specular="0.10" shininess="0.20"/>
+    <material name="wh_rubber" rgba="0.11 0.11 0.12 1" specular="0.10" shininess="0.15"/>
+    <material name="wh_led_fixture" rgba="0.96 0.98 1.0 1" emission="0.75"/>
+    <material name="wh_led_green" rgba="0.12 0.88 0.32 1" emission="0.65"/>
+    <material name="wh_led_red" rgba="0.92 0.18 0.14 1" emission="0.65"/>
+
+    <!-- Pallets & cargo materials -->
+    <material name="wh_wood" rgba="0.68 0.52 0.32 1" specular="0.08" shininess="0.12"/>
+    <material name="wh_cardboard" rgba="0.72 0.56 0.36 1" specular="0.05" shininess="0.10"/>
+    <material name="wh_cardboard_dark" rgba="0.58 0.43 0.26 1" specular="0.05" shininess="0.10"/>
+    <material name="wh_tote_blue" rgba="0.14 0.42 0.74 1" specular="0.30" shininess="0.45"/>
+    <material name="wh_wrap_white" rgba="0.86 0.88 0.90 1" specular="0.40" shininess="0.55"/>
+    <material name="wh_crate_olive" rgba="0.36 0.42 0.30 1" specular="0.10" shininess="0.15"/>
+    <material name="wh_drum_red" rgba="0.74 0.18 0.16 1" specular="0.45" shininess="0.55"/>
+    <material name="wh_goal_mat" rgba="0.08 0.88 0.42 0.55" emission="0.45"/>
+  </asset>
+
+  <default>
+    <default class="wh_col">
+      <geom contype="1" conaffinity="1"/>
+    </default>
+    <default class="wh_vis">
+      <geom contype="0" conaffinity="0"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <!-- High-bay warehouse overhead lighting -->
+    <light name="wh_key_1" pos="6.0 0.0 7.6" dir="0.1 0.0 -1.0" diffuse="0.85 0.86 0.88" specular="0.28 0.28 0.28" castshadow="true"/>
+    <light name="wh_key_2" pos="16.0 0.0 7.6" dir="0.0 0.0 -1.0" diffuse="0.85 0.86 0.88" specular="0.28 0.28 0.28" castshadow="true"/>
+    <light name="wh_key_3" pos="25.0 0.0 7.6" dir="-0.1 0.0 -1.0" diffuse="0.78 0.80 0.82" specular="0.22 0.22 0.22" castshadow="false"/>
+
+    <!-- Overview isometric cutaway camera centered on the warehouse interior (target 14.0, 1.0, 2.0) -->
+    <camera name="overview_cam" pos="4.0 -18.5 11.2" xyaxes="0.8898 -0.4563 0.0000 0.1766 0.3444 0.9220" fovy="52"/>
+
+    <!-- Floor (32m x 20m epoxy concrete slab) -->
+    <geom name="floor" type="plane" pos="14.0 0.0 0.0" size="18.0 12.0 0.1" material="wh_floor_mat" class="wh_col"/>
+
+    <!-- ==================== BUILDING SHELL (South wall & roof in group="1" cutaway) ==================== -->
+    <!-- West Loading Dock Wall (x = -2.0) -->
+    <geom name="wall_west" type="box" pos="-2.15 0.0 4.25" size="0.15 10.2 4.25" material="wh_wall" class="wh_col"/>
+    <geom name="wall_west_dado" type="box" pos="-1.98 0.0 0.85" size="0.02 10.0 0.85" material="wh_wall_dado" class="wh_vis"/>
+    <!-- East Dispatch Wall (x = 30.0) -->
+    <geom name="wall_east" type="box" pos="30.15 0.0 4.25" size="0.15 10.2 4.25" material="wh_wall" class="wh_col"/>
+    <geom name="wall_east_dado" type="box" pos="29.98 0.0 0.85" size="0.02 10.0 0.85" material="wh_wall_dado" class="wh_vis"/>
+    <!-- North Wall (y = +10.0) -->
+    <geom name="wall_north" type="box" pos="14.0 10.15 4.25" size="16.2 0.15 4.25" material="wh_wall" class="wh_col"/>
+    <geom name="wall_north_dado" type="box" pos="14.0 9.98 0.85" size="16.0 0.02 0.85" material="wh_wall_dado" class="wh_vis"/>
+    <!-- South Wall (group="1" cutaway for clean overview_cam) -->
+    <geom name="wall_south" type="box" pos="14.0 -10.15 4.25" size="16.2 0.15 4.25" material="wh_wall" group="1" class="wh_col"/>
+    <!-- Roof Deck (group="1" cutaway) -->
+    <geom name="roof_deck" type="box" pos="14.0 0.0 8.55" size="16.2 10.2 0.12" material="wh_steel_dark" group="1" class="wh_col"/>
+
+    <!-- Structural Steel Roof Trusses & High-Bay LED Luminaires (z = 7.8m, group="1" cutaway for clear overview) -->
+    <geom name="truss_1" type="box" pos="4.0 0.0 7.85" size="0.14 10.0 0.18" material="wh_steel_dark" group="1" class="wh_col"/>
+    <geom name="truss_2" type="box" pos="11.0 0.0 7.85" size="0.14 10.0 0.18" material="wh_steel_dark" group="1" class="wh_col"/>
+    <geom name="truss_3" type="box" pos="18.0 0.0 7.85" size="0.14 10.0 0.18" material="wh_steel_dark" group="1" class="wh_col"/>
+    <geom name="truss_4" type="box" pos="25.0 0.0 7.85" size="0.14 10.0 0.18" material="wh_steel_dark" group="1" class="wh_col"/>
+    <geom name="led_bay_1" type="box" pos="4.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_vis"/>
+    <geom name="led_bay_2" type="box" pos="11.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_vis"/>
+    <geom name="led_bay_3" type="box" pos="18.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_vis"/>
+    <geom name="led_bay_4" type="box" pos="25.0 0.0 7.62" size="0.22 0.65 0.04" material="wh_led_fixture" group="1" class="wh_vis"/>
+
+    <!-- ==================== FLOOR SAFETY MARKINGS & LANES (Visual decals z=0.004) ==================== -->
+    <!-- Main central forklift aisle boundary lines (y = +-2.15m) -->
+    <geom name="lane_main_n" type="box" pos="14.0 2.15 0.004" size="11.5 0.07 0.004" material="wh_yellow" class="wh_vis"/>
+    <geom name="lane_main_s" type="box" pos="14.0 -2.15 0.004" size="11.5 0.07 0.004" material="wh_yellow" class="wh_vis"/>
+    <!-- Dashed center guidance line -->
+    <geom name="lane_mid_1" type="box" pos="5.5 0.0 0.004" size="0.9 0.04 0.004" material="wh_white_mark" class="wh_vis"/>
+    <geom name="lane_mid_2" type="box" pos="9.0 0.0 0.004" size="0.9 0.04 0.004" material="wh_white_mark" class="wh_vis"/>
+    <geom name="lane_mid_3" type="box" pos="12.5 0.0 0.004" size="0.9 0.04 0.004" material="wh_white_mark" class="wh_vis"/>
+    <geom name="lane_mid_4" type="box" pos="17.5 0.0 0.004" size="0.9 0.04 0.004" material="wh_white_mark" class="wh_vis"/>
+    <geom name="lane_mid_5" type="box" pos="21.0 0.0 0.004" size="0.9 0.04 0.004" material="wh_white_mark" class="wh_vis"/>
+    <!-- Cross-aisle lane markings (x = 13.8 & x = 16.6) -->
+    <geom name="lane_cross_w" type="box" pos="13.8 0.0 0.004" size="0.06 8.8 0.004" material="wh_yellow" class="wh_vis"/>
+    <geom name="lane_cross_e" type="box" pos="16.6 0.0 0.004" size="0.06 8.8 0.004" material="wh_yellow" class="wh_vis"/>
+    <!-- Pedestrian green walkway near south wall -->
+    <geom name="ped_lane" type="box" pos="14.0 -8.9 0.003" size="14.5 0.65 0.003" material="wh_green_lane" class="wh_vis"/>
+    <!-- Zebra crosswalk stripes at inbound staging (x = 3.5m) -->
+    <geom name="xwalk_1" type="box" pos="3.5 -1.4 0.004" size="0.45 0.16 0.004" material="wh_white_mark" class="wh_vis"/>
+    <geom name="xwalk_2" type="box" pos="3.5 -0.7 0.004" size="0.45 0.16 0.004" material="wh_white_mark" class="wh_vis"/>
+    <geom name="xwalk_3" type="box" pos="3.5  0.0 0.004" size="0.45 0.16 0.004" material="wh_white_mark" class="wh_vis"/>
+    <geom name="xwalk_4" type="box" pos="3.5  0.7 0.004" size="0.45 0.16 0.004" material="wh_white_mark" class="wh_vis"/>
+    <geom name="xwalk_5" type="box" pos="3.5  1.4 0.004" size="0.45 0.16 0.004" material="wh_white_mark" class="wh_vis"/>
+    <!-- Inbound UAV Launch Zone Box around (1.0, 0.0) -->
+    <geom name="pad_frame_n" type="box" pos="1.0 1.25 0.004" size="1.25 0.05 0.004" material="wh_yellow" class="wh_vis"/>
+    <geom name="pad_frame_s" type="box" pos="1.0 -1.25 0.004" size="1.25 0.05 0.004" material="wh_yellow" class="wh_vis"/>
+    <geom name="pad_frame_w" type="box" pos="-0.25 0.0 0.004" size="0.05 1.25 0.004" material="wh_yellow" class="wh_vis"/>
+    <geom name="pad_frame_e" type="box" pos="2.25 0.0 0.004" size="0.05 1.25 0.004" material="wh_yellow" class="wh_vis"/>
+
+    <!-- ==================== 3 LOADING DOCK BAYS (West Wall x = -2.0) ==================== -->
+    <!-- Bay 1 (North, y = +5.5) -->
+    <geom name="dock1_door" type="box" pos="-1.94 5.5 1.75" size="0.05 1.45 1.75" material="wh_dock_door" class="wh_vis"/>
+    <geom name="dock1_leveler" type="box" pos="-1.35 5.5 0.01" size="0.60 1.25 0.01" material="wh_dock_plate" class="wh_vis"/>
+    <geom name="dock1_bumper_l" type="box" pos="-1.88 7.05 0.60" size="0.10 0.14 0.35" material="wh_rubber" class="wh_col"/>
+    <geom name="dock1_bumper_r" type="box" pos="-1.88 3.95 0.60" size="0.10 0.14 0.35" material="wh_rubber" class="wh_col"/>
+    <geom name="dock1_bollard_l" type="cylinder" pos="-1.45 7.25 0.55" size="0.09 0.55" material="wh_yellow" class="wh_col"/>
+    <geom name="dock1_bollard_r" type="cylinder" pos="-1.45 3.75 0.55" size="0.09 0.55" material="wh_yellow" class="wh_col"/>
+    <geom name="dock1_light" type="box" pos="-1.90 5.5 3.85" size="0.08 0.14 0.14" material="wh_led_green" class="wh_vis"/>
+
+    <!-- Bay 2 (Center, y = 0.0) -->
+    <geom name="dock2_door" type="box" pos="-1.94 0.0 1.75" size="0.05 1.45 1.75" material="wh_dock_door" class="wh_vis"/>
+    <geom name="dock2_leveler" type="box" pos="-1.35 0.0 0.01" size="0.60 1.25 0.01" material="wh_dock_plate" class="wh_vis"/>
+    <geom name="dock2_bumper_l" type="box" pos="-1.88 1.55 0.60" size="0.10 0.14 0.35" material="wh_rubber" class="wh_col"/>
+    <geom name="dock2_bumper_r" type="box" pos="-1.88 -1.55 0.60" size="0.10 0.14 0.35" material="wh_rubber" class="wh_col"/>
+    <geom name="dock2_bollard_l" type="cylinder" pos="-1.45 1.75 0.55" size="0.09 0.55" material="wh_yellow" class="wh_col"/>
+    <geom name="dock2_bollard_r" type="cylinder" pos="-1.45 -1.75 0.55" size="0.09 0.55" material="wh_yellow" class="wh_col"/>
+    <geom name="dock2_light" type="box" pos="-1.90 0.0 3.85" size="0.08 0.14 0.14" material="wh_led_green" class="wh_vis"/>
+
+    <!-- Bay 3 (South, y = -5.5) -->
+    <geom name="dock3_door" type="box" pos="-1.94 -5.5 1.75" size="0.05 1.45 1.75" material="wh_dock_door" class="wh_vis"/>
+    <geom name="dock3_leveler" type="box" pos="-1.35 -5.5 0.01" size="0.60 1.25 0.01" material="wh_dock_plate" class="wh_vis"/>
+    <geom name="dock3_bumper_l" type="box" pos="-1.88 -3.95 0.60" size="0.10 0.14 0.35" material="wh_rubber" class="wh_col"/>
+    <geom name="dock3_bumper_r" type="box" pos="-1.88 -7.05 0.60" size="0.10 0.14 0.35" material="wh_rubber" class="wh_col"/>
+    <geom name="dock3_bollard_l" type="cylinder" pos="-1.45 -3.75 0.55" size="0.09 0.55" material="wh_yellow" class="wh_col"/>
+    <geom name="dock3_bollard_r" type="cylinder" pos="-1.45 -7.25 0.55" size="0.09 0.55" material="wh_yellow" class="wh_col"/>
+    <geom name="dock3_light" type="box" pos="-1.90 -5.5 3.85" size="0.08 0.14 0.14" material="wh_led_red" class="wh_vis"/>
+
+    <!-- ==================== NORTH HIGH-BAY RACK ROW (y = +4.2m, 4-tier height = 5.4m) ==================== -->
+    <!-- Rack Bay N1 (x = 5.0..9.0, y = 3.2..5.2) -->
+    <geom name="rack_n1_col_1" type="box" pos="5.0 3.25 2.7" size="0.08 0.08 2.7" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_n1_col_2" type="box" pos="5.0 5.15 2.7" size="0.08 0.08 2.7" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_n1_col_3" type="box" pos="9.0 3.25 2.7" size="0.08 0.08 2.7" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_n1_col_4" type="box" pos="9.0 5.15 2.7" size="0.08 0.08 2.7" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_n1_shelf1" type="box" pos="7.0 4.2 1.35" size="2.02 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="rack_n1_shelf2" type="box" pos="7.0 4.2 2.75" size="2.02 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="rack_n1_shelf3" type="box" pos="7.0 4.2 4.15" size="2.02 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <!-- Pallets & Cargo in N1 -->
+    <geom name="n1_pal_0a" type="box" pos="6.0 4.2 0.08" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n1_box_0a" type="box" pos="6.0 4.2 0.62" size="0.54 0.46 0.46" material="wh_cardboard" class="wh_col"/>
+    <geom name="n1_pal_0b" type="box" pos="8.0 4.2 0.08" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n1_box_0b" type="box" pos="8.0 4.2 0.58" size="0.52 0.44 0.42" material="wh_wrap_white" class="wh_col"/>
+    <geom name="n1_pal_1a" type="box" pos="6.0 4.2 1.50" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n1_box_1a" type="box" pos="6.0 4.2 2.02" size="0.54 0.45 0.44" material="wh_tote_blue" class="wh_col"/>
+    <geom name="n1_pal_1b" type="box" pos="8.0 4.2 1.50" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n1_box_1b" type="box" pos="8.0 4.2 1.98" size="0.52 0.44 0.40" material="wh_cardboard_dark" class="wh_col"/>
+    <geom name="n1_pal_2a" type="box" pos="6.0 4.2 2.90" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n1_box_2a" type="box" pos="6.0 4.2 3.42" size="0.54 0.46 0.44" material="wh_cardboard" class="wh_col"/>
+    <geom name="n1_pal_3b" type="box" pos="8.0 4.2 4.30" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n1_box_3b" type="box" pos="8.0 4.2 4.78" size="0.52 0.44 0.40" material="wh_wrap_white" class="wh_col"/>
+
+    <!-- Rack Bay N2 (x = 9.0..13.0, y = 3.2..5.2) -->
+    <geom name="rack_n2_col_3" type="box" pos="13.0 3.25 2.7" size="0.08 0.08 2.7" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_n2_col_4" type="box" pos="13.0 5.15 2.7" size="0.08 0.08 2.7" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_n2_shelf1" type="box" pos="11.0 4.2 1.35" size="2.02 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="rack_n2_shelf2" type="box" pos="11.0 4.2 2.75" size="2.02 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="rack_n2_shelf3" type="box" pos="11.0 4.2 4.15" size="2.02 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="n2_pal_0a" type="box" pos="10.0 4.2 0.08" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n2_box_0a" type="box" pos="10.0 4.2 0.56" size="0.52 0.44 0.40" material="wh_crate_olive" class="wh_col"/>
+    <geom name="n2_pal_1b" type="box" pos="12.0 4.2 1.50" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n2_box_1b" type="box" pos="12.0 4.2 2.02" size="0.54 0.46 0.44" material="wh_cardboard" class="wh_col"/>
+    <geom name="n2_pal_2a" type="box" pos="10.0 4.2 2.90" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n2_box_2a" type="box" pos="10.0 4.2 3.38" size="0.52 0.44 0.40" material="wh_tote_blue" class="wh_col"/>
+    <geom name="n2_pal_2b" type="box" pos="12.0 4.2 2.90" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n2_box_2b" type="box" pos="12.0 4.2 3.44" size="0.54 0.46 0.46" material="wh_wrap_white" class="wh_col"/>
+
+    <!-- Rack Bay N3 (East of cross-aisle, x = 17.5..22.0, y = 3.2..5.2, 4-tier) -->
+    <geom name="rack_n3_col_1" type="box" pos="17.5 3.25 2.7" size="0.08 0.08 2.7" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_n3_col_2" type="box" pos="17.5 5.15 2.7" size="0.08 0.08 2.7" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_n3_col_3" type="box" pos="22.0 3.25 2.7" size="0.08 0.08 2.7" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_n3_col_4" type="box" pos="22.0 5.15 2.7" size="0.08 0.08 2.7" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_n3_shelf1" type="box" pos="19.75 4.2 1.35" size="2.26 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="rack_n3_shelf2" type="box" pos="19.75 4.2 2.75" size="2.26 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="rack_n3_shelf3" type="box" pos="19.75 4.2 4.15" size="2.26 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="n3_pal_0a" type="box" pos="18.7 4.2 0.08" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n3_drum_1" type="cylinder" pos="18.45 4.0 0.56" size="0.24 0.40" material="wh_drum_red" class="wh_col"/>
+    <geom name="n3_drum_2" type="cylinder" pos="18.95 4.4 0.56" size="0.24 0.40" material="wh_drum_red" class="wh_col"/>
+    <geom name="n3_pal_1a" type="box" pos="18.7 4.2 1.50" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n3_box_1a" type="box" pos="18.7 4.2 2.00" size="0.54 0.44 0.42" material="wh_cardboard" class="wh_col"/>
+    <geom name="n3_pal_1b" type="box" pos="20.8 4.2 1.50" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n3_box_1b" type="box" pos="20.8 4.2 2.02" size="0.54 0.44 0.44" material="wh_wrap_white" class="wh_col"/>
+    <geom name="n3_pal_2b" type="box" pos="20.8 4.2 2.90" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="n3_box_2b" type="box" pos="20.8 4.2 3.38" size="0.52 0.44 0.40" material="wh_cardboard_dark" class="wh_col"/>
+
+    <!-- ==================== SOUTH MEDIUM-BAY RACK ROW (y = -4.2m, 3-tier height = 4.0m) ==================== -->
+    <!-- Rack Bay S1 (x = 5.0..9.0, y = -5.2..-3.2) -->
+    <geom name="rack_s1_col_1" type="box" pos="5.0 -3.25 2.0" size="0.08 0.08 2.0" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_s1_col_2" type="box" pos="5.0 -5.15 2.0" size="0.08 0.08 2.0" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_s1_col_3" type="box" pos="9.0 -3.25 2.0" size="0.08 0.08 2.0" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_s1_col_4" type="box" pos="9.0 -5.15 2.0" size="0.08 0.08 2.0" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_s1_shelf1" type="box" pos="7.0 -4.2 1.35" size="2.02 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="rack_s1_shelf2" type="box" pos="7.0 -4.2 2.75" size="2.02 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="s1_pal_0a" type="box" pos="6.0 -4.2 0.08" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="s1_box_0a" type="box" pos="6.0 -4.2 0.58" size="0.54 0.44 0.42" material="wh_tote_blue" class="wh_col"/>
+    <geom name="s1_pal_1a" type="box" pos="6.0 -4.2 1.50" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="s1_box_1a" type="box" pos="6.0 -4.2 2.00" size="0.52 0.44 0.42" material="wh_cardboard" class="wh_col"/>
+    <geom name="s1_pal_1b" type="box" pos="8.0 -4.2 1.50" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="s1_box_1b" type="box" pos="8.0 -4.2 1.98" size="0.52 0.44 0.40" material="wh_crate_olive" class="wh_col"/>
+    <geom name="s1_pal_2b" type="box" pos="8.0 -4.2 2.90" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="s1_box_2b" type="box" pos="8.0 -4.2 3.38" size="0.50 0.44 0.40" material="wh_wrap_white" class="wh_col"/>
+
+    <!-- Rack Bay S2 (x = 9.0..13.0, y = -5.2..-3.2) -->
+    <geom name="rack_s2_col_3" type="box" pos="13.0 -3.25 2.0" size="0.08 0.08 2.0" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_s2_col_4" type="box" pos="13.0 -5.15 2.0" size="0.08 0.08 2.0" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_s2_shelf1" type="box" pos="11.0 -4.2 1.35" size="2.02 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="rack_s2_shelf2" type="box" pos="11.0 -4.2 2.75" size="2.02 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="s2_pal_0b" type="box" pos="12.0 -4.2 0.08" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="s2_box_0b" type="box" pos="12.0 -4.2 0.62" size="0.54 0.46 0.46" material="wh_cardboard_dark" class="wh_col"/>
+    <geom name="s2_pal_1a" type="box" pos="10.0 -4.2 1.50" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="s2_box_1a" type="box" pos="10.0 -4.2 2.00" size="0.52 0.44 0.42" material="wh_wrap_white" class="wh_col"/>
+    <geom name="s2_pal_2a" type="box" pos="10.0 -4.2 2.90" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="s2_box_2a" type="box" pos="10.0 -4.2 3.36" size="0.50 0.42 0.38" material="wh_cardboard" class="wh_col"/>
+
+    <!-- Rack Bay S3 (East of cross-aisle, x = 17.5..22.0, y = -5.2..-3.2, lower 2-tier 2.8m picking rack) -->
+    <geom name="rack_s3_col_1" type="box" pos="17.5 -3.25 1.45" size="0.08 0.08 1.45" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_s3_col_2" type="box" pos="17.5 -5.15 1.45" size="0.08 0.08 1.45" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_s3_col_3" type="box" pos="22.0 -3.25 1.45" size="0.08 0.08 1.45" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_s3_col_4" type="box" pos="22.0 -5.15 1.45" size="0.08 0.08 1.45" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_s3_shelf1" type="box" pos="19.75 -4.2 1.35" size="2.26 0.96 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="s3_pal_0a" type="box" pos="18.7 -4.2 0.08" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="s3_box_0a" type="box" pos="18.7 -4.2 0.58" size="0.54 0.45 0.42" material="wh_tote_blue" class="wh_col"/>
+    <geom name="s3_pal_1a" type="box" pos="18.7 -4.2 1.50" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="s3_box_1a" type="box" pos="18.7 -4.2 1.98" size="0.52 0.44 0.40" material="wh_cardboard" class="wh_col"/>
+    <geom name="s3_pal_1b" type="box" pos="20.8 -4.2 1.50" size="0.60 0.50 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="s3_box_1b" type="box" pos="20.8 -4.2 2.02" size="0.54 0.44 0.44" material="wh_crate_olive" class="wh_col"/>
+
+    <!-- ==================== FAR NORTH PERIMETER HIGH RACKS (y = +8.5m, h = 6.0m) ==================== -->
+    <geom name="rack_fn_col_1" type="box" pos="6.0 7.6 3.0" size="0.08 0.08 3.0" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_fn_col_2" type="box" pos="12.0 7.6 3.0" size="0.08 0.08 3.0" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_fn_col_3" type="box" pos="18.0 7.6 3.0" size="0.08 0.08 3.0" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_fn_col_4" type="box" pos="24.0 7.6 3.0" size="0.08 0.08 3.0" material="wh_rack_blue" class="wh_col"/>
+    <geom name="rack_fn_beam1" type="box" pos="15.0 8.5 1.5" size="9.1 0.90 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="rack_fn_beam2" type="box" pos="15.0 8.5 3.1" size="9.1 0.90 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="rack_fn_beam3" type="box" pos="15.0 8.5 4.7" size="9.1 0.90 0.07" material="wh_rack_orange" class="wh_col"/>
+    <geom name="fn_cargo_1" type="box" pos="8.0 8.5 2.15" size="1.2 0.65 0.58" material="wh_cardboard" class="wh_col"/>
+    <geom name="fn_cargo_2" type="box" pos="11.0 8.5 3.75" size="1.1 0.65 0.58" material="wh_wrap_white" class="wh_col"/>
+    <geom name="fn_cargo_3" type="box" pos="19.5 8.5 2.15" size="1.3 0.65 0.58" material="wh_tote_blue" class="wh_col"/>
+    <geom name="fn_cargo_4" type="box" pos="22.5 8.5 5.35" size="1.1 0.65 0.58" material="wh_cardboard_dark" class="wh_col"/>
+
+    <!-- ==================== STAGED AISLE PALLETS & OVERHEAD GANTRY SIGN (Flyable S-Route) ==================== -->
+    <!-- Staged pallet stack offset on north edge of main aisle (x=9.8, y=+1.15 -> leaves >2.6m clear south corridor & >2.5m overhead) -->
+    <geom name="aisle_pallet_1" type="box" pos="9.8 1.20 0.08" size="0.62 0.52 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="aisle_cargo_1" type="box" pos="9.8 1.20 0.68" size="0.56 0.46 0.52" material="wh_cardboard" class="wh_col"/>
+    <geom name="aisle_cargo_1_top" type="box" pos="9.75 1.18 1.48" size="0.44 0.38 0.28" material="wh_tote_blue" class="wh_col"/>
+
+    <!-- Staged wrap pallet offset on south edge of main aisle (x=18.2, y=-1.20 -> leaves >2.6m clear north corridor) -->
+    <geom name="aisle_pallet_2" type="box" pos="18.2 -1.20 0.08" size="0.62 0.52 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="aisle_cargo_2" type="box" pos="18.2 -1.20 0.80" size="0.56 0.48 0.64" material="wh_wrap_white" class="wh_col"/>
+
+    <!-- Staging pallets near Bay 1 & Bay 3 (outside launch box) -->
+    <geom name="stage_n_pal" type="box" pos="1.8 5.4 0.08" size="0.62 0.52 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="stage_n_crate" type="box" pos="1.8 5.4 0.62" size="0.54 0.46 0.46" material="wh_crate_olive" class="wh_col"/>
+    <geom name="stage_s_pal" type="box" pos="2.0 -5.4 0.08" size="0.62 0.52 0.08" material="wh_wood" class="wh_col"/>
+    <geom name="stage_s_drum1" type="cylinder" pos="1.75 -5.2 0.56" size="0.24 0.40" material="wh_drum_red" class="wh_col"/>
+    <geom name="stage_s_drum2" type="cylinder" pos="2.25 -5.6 0.56" size="0.24 0.40" material="wh_drum_red" class="wh_col"/>
+
+    <!-- Overhead Aisle Span Gantry Frame at x = 15.2m (clear height 4.1m underneath!) -->
+    <geom name="gantry_post_n" type="box" pos="15.2 2.95 2.25" size="0.10 0.10 2.25" material="wh_yellow" class="wh_col"/>
+    <geom name="gantry_post_s" type="box" pos="15.2 -2.95 2.25" size="0.10 0.10 2.25" material="wh_yellow" class="wh_col"/>
+    <geom name="gantry_beam" type="box" pos="15.2 0.0 4.35" size="0.14 3.05 0.22" material="wh_yellow" class="wh_col"/>
+
+    <!-- Outbound Packing Desk (East wall x = 28.2, y = +4.5) -->
+    <geom name="dispatch_desk" type="box" pos="28.2 4.5 0.48" size="0.75 1.8 0.48" material="wh_steel_dark" class="wh_col"/>
+    <geom name="dispatch_box" type="box" pos="28.2 4.1 1.20" size="0.38 0.38 0.24" material="wh_cardboard" class="wh_col"/>
+
+    <!-- Visual Goal Marker in Outbound Dispatch Zone (MuJoCo 24.5, 0.0, 2.2 -> NED 24.5, 0.0, -2.2) -->
+    <body name="goal_marker" mocap="true" pos="24.5 0.0 2.2">
+      <geom name="goal_sphere" type="sphere" size="0.42" material="wh_goal_mat" class="wh_vis"/>
+      <geom name="goal_ring" type="cylinder" size="0.62 0.025" pos="0 0 -0.5" material="wh_goal_mat" class="wh_vis"/>
+    </body>
+  </worldbody>
+</mujoco>

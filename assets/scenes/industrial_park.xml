@@ -1,0 +1,242 @@
+<mujoco model="heavenjo_industrial_park">
+  <!-- HeavenJo Detailed Outdoor Industrial Park (48m x 36m compound, MuJoCo NWU).
+       Features:
+         - Sunlit daylight skybox, directional sun shadows, paved asphalt service roads & markings
+         - Main Fabrication Hall (north-west), Control & Ops Building (south-east), Shipping Containers
+         - Cylindrical Tank Farm / Silos in concrete bund + Horizontal Pressurized Vessel
+         - Elevated Overhead Steel Pipe Rack & Gantry Bridge spanning the service road (5.0m clearance)
+         - Color-coded industrial pipework (steam silver, gas yellow, water blue), electrical substation & light poles
+         - Multi-layered outdoor trees & trimmed perimeter hedges
+         - Usable launch helipad at MuJoCo (1.0, 0.0, 1.5) [NED (1.0, 0.0, -1.5)], goal at (28.0, 0.0, 3.0) [NED (28.0, 0.0, -3.0)] -->
+  <compiler angle="degree" autolimits="true"/>
+  <option timestep="0.004" gravity="0 0 -9.80665"/>
+
+  <statistic center="16.0 0.0 2.5" extent="22.0"/>
+
+  <visual>
+    <global offwidth="2560" offheight="1600"/>
+    <quality shadowsize="4096"/>
+    <headlight ambient="0.34 0.36 0.39" diffuse="0.45 0.46 0.48" specular="0.16 0.16 0.18"/>
+    <map znear="0.002" zfar="180"/>
+  </visual>
+
+  <asset>
+    <texture name="ip_sky" type="skybox" builtin="gradient" rgb1="0.40 0.64 0.90" rgb2="0.80 0.88 0.96" width="512" height="512"/>
+    <texture name="ip_ground_tex" type="2d" builtin="checker" rgb1="0.36 0.42 0.28" rgb2="0.33 0.39 0.26" width="512" height="512"/>
+    <material name="ip_ground_mat" texture="ip_ground_tex" texrepeat="1 1" texuniform="true" reflectance="0.03" specular="0.06" shininess="0.10"/>
+
+    <!-- Road, concrete & markings -->
+    <material name="ip_asphalt" rgba="0.20 0.21 0.23 1" specular="0.12" shininess="0.20"/>
+    <material name="ip_concrete" rgba="0.64 0.64 0.62 1" specular="0.10" shininess="0.15"/>
+    <material name="ip_curb" rgba="0.74 0.74 0.72 1" specular="0.10" shininess="0.15"/>
+    <material name="ip_yellow" rgba="0.95 0.78 0.12 1" specular="0.18" shininess="0.25"/>
+    <material name="ip_white" rgba="0.92 0.93 0.94 1" specular="0.12" shininess="0.20"/>
+
+    <!-- Buildings & containers -->
+    <material name="ip_bldg_wall" rgba="0.72 0.75 0.78 1" specular="0.18" shininess="0.25"/>
+    <material name="ip_bldg_roof" rgba="0.26 0.30 0.36 1" specular="0.25" shininess="0.35"/>
+    <material name="ip_bldg_stucco" rgba="0.82 0.79 0.72 1" specular="0.10" shininess="0.15"/>
+    <material name="ip_accent_blue" rgba="0.14 0.38 0.66 1" specular="0.30" shininess="0.40"/>
+    <material name="ip_glass" rgba="0.16 0.28 0.38 1" specular="0.85" shininess="0.80"/>
+    <material name="ip_door" rgba="0.44 0.48 0.52 1" specular="0.25" shininess="0.30"/>
+    <material name="ip_cont_red" rgba="0.68 0.22 0.18 1" specular="0.22" shininess="0.30"/>
+    <material name="ip_cont_navy" rgba="0.16 0.28 0.48 1" specular="0.22" shininess="0.30"/>
+
+    <!-- Steel, tanks, pipes & equipment -->
+    <material name="ip_steel" rgba="0.42 0.45 0.49 1" specular="0.55" shininess="0.55"/>
+    <material name="ip_silo_silver" rgba="0.78 0.81 0.84 1" specular="0.65" shininess="0.65"/>
+    <material name="ip_pipe_yellow" rgba="0.92 0.70 0.08 1" specular="0.45" shininess="0.50"/>
+    <material name="ip_pipe_blue" rgba="0.16 0.50 0.78 1" specular="0.45" shininess="0.50"/>
+    <material name="ip_pipe_silver" rgba="0.82 0.84 0.86 1" specular="0.60" shininess="0.60"/>
+    <material name="ip_equip_gray" rgba="0.48 0.52 0.54 1" specular="0.35" shininess="0.40"/>
+    <material name="ip_hazard_orange" rgba="0.92 0.38 0.10 1" specular="0.25" shininess="0.35"/>
+
+    <!-- Vegetation -->
+    <material name="ip_trunk" rgba="0.38 0.26 0.16 1" specular="0.05" shininess="0.08"/>
+    <material name="ip_leaf_dark" rgba="0.18 0.38 0.18 1" specular="0.08" shininess="0.12"/>
+    <material name="ip_leaf_mid" rgba="0.24 0.48 0.22 1" specular="0.08" shininess="0.12"/>
+    <material name="ip_leaf_bright" rgba="0.32 0.56 0.24 1" specular="0.10" shininess="0.15"/>
+    <material name="ip_goal_mat" rgba="0.10 0.88 0.44 0.55" emission="0.45"/>
+  </asset>
+
+  <default>
+    <default class="ip_col">
+      <geom contype="1" conaffinity="1"/>
+    </default>
+    <default class="ip_vis">
+      <geom contype="0" conaffinity="0"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <!-- Warm daylight sun with shadows + sky fill light -->
+    <light name="ip_sun" pos="-8.0 -18.0 28.0" dir="0.35 0.45 -0.82" diffuse="0.95 0.92 0.86" specular="0.35 0.34 0.32" castshadow="true"/>
+    <light name="ip_sky_fill" pos="22.0 15.0 24.0" dir="-0.2 -0.2 -0.95" diffuse="0.32 0.38 0.46" specular="0.08 0.10 0.12" castshadow="false"/>
+
+    <!-- Elevated 3/4 aerial overview framing the entire industrial park (target 16.0, 0.5, 2.2) -->
+    <camera name="overview_cam" pos="-5.5 -24.0 15.5" xyaxes="0.7516 -0.6596 0.0000 0.2492 0.2840 0.9259" fovy="50"/>
+
+    <!-- Infinite natural perimeter ground plane (size="0 0" avoids inflating stat.extent) -->
+    <geom name="floor" type="plane" pos="16.0 0.0 0.0" size="0 0 0.1" material="ip_ground_mat" class="ip_col"/>
+
+    <!-- ==================== PAVED SERVICE ROADS, APRONS & MARKINGS (Visual overlays z=0.008) ==================== -->
+    <!-- Main East-West Asphalt Service Road (y in [-3.1, +3.1], x in [-4.0, 36.0]) -->
+    <geom name="road_main" type="box" pos="16.0 0.0 0.005" size="20.0 3.1 0.005" material="ip_asphalt" class="ip_vis"/>
+    <!-- North-South Cross Service Road (x in [14.8, 19.6], y in [-15.5, 15.5]) -->
+    <geom name="road_cross" type="box" pos="17.2 0.0 0.004" size="2.4 15.5 0.004" material="ip_asphalt" class="ip_vis"/>
+    <!-- Road shoulder stripes & dashed centerline -->
+    <geom name="road_edge_n" type="box" pos="16.0 2.90 0.011" size="19.8 0.06 0.002" material="ip_white" class="ip_vis"/>
+    <geom name="road_edge_s" type="box" pos="16.0 -2.90 0.011" size="19.8 0.06 0.002" material="ip_white" class="ip_vis"/>
+    <geom name="road_dash_1" type="box" pos="5.5 0.0 0.011" size="1.2 0.05 0.002" material="ip_yellow" class="ip_vis"/>
+    <geom name="road_dash_2" type="box" pos="10.0 0.0 0.011" size="1.2 0.05 0.002" material="ip_yellow" class="ip_vis"/>
+    <geom name="road_dash_3" type="box" pos="22.5 0.0 0.011" size="1.2 0.05 0.002" material="ip_yellow" class="ip_vis"/>
+    <geom name="road_dash_4" type="box" pos="27.5 0.0 0.011" size="1.2 0.05 0.002" material="ip_yellow" class="ip_vis"/>
+    <geom name="road_dash_5" type="box" pos="32.0 0.0 0.011" size="1.2 0.05 0.002" material="ip_yellow" class="ip_vis"/>
+    <!-- Launch Helipad Circle & H marking at (1.0, 0.0) -->
+    <geom name="pad_disc" type="cylinder" pos="1.0 0.0 0.009" size="1.65 0.003" material="ip_concrete" class="ip_vis"/>
+    <geom name="pad_ring" type="cylinder" pos="1.0 0.0 0.011" size="1.45 0.002" material="ip_yellow" class="ip_vis"/>
+    <geom name="pad_inner" type="cylinder" pos="1.0 0.0 0.012" size="1.32 0.002" material="ip_asphalt" class="ip_vis"/>
+    <geom name="pad_h_l" type="box" pos="1.0 0.42 0.013" size="0.58 0.09 0.002" material="ip_yellow" class="ip_vis"/>
+    <geom name="pad_h_r" type="box" pos="1.0 -0.42 0.013" size="0.58 0.09 0.002" material="ip_yellow" class="ip_vis"/>
+    <geom name="pad_h_bar" type="box" pos="1.0 0.0 0.013" size="0.10 0.42 0.002" material="ip_yellow" class="ip_vis"/>
+
+    <!-- ==================== BUILDING 1: MAIN FABRICATION HALL (x=4.5..13.5, y=+6.2..13.8, h=6.6m) ==================== -->
+    <geom name="fab_plinth" type="box" pos="9.0 10.0 0.08" size="4.9 4.2 0.08" material="ip_concrete" class="ip_col"/>
+    <geom name="fab_body" type="box" pos="9.0 10.0 3.20" size="4.5 3.7 3.12" material="ip_bldg_wall" class="ip_col"/>
+    <geom name="fab_fascia" type="box" pos="9.0 10.0 6.50" size="4.65 3.85 0.30" material="ip_bldg_roof" class="ip_col"/>
+    <geom name="fab_stripe" type="box" pos="9.0 6.26 4.85" size="4.52 0.05 0.24" material="ip_accent_blue" class="ip_vis"/>
+    <!-- Roll-up bay doors & clerestory windows on south facade -->
+    <geom name="fab_door_1" type="box" pos="6.8 6.26 1.65" size="1.25 0.05 1.55" material="ip_door" class="ip_vis"/>
+    <geom name="fab_door_2" type="box" pos="11.2 6.26 1.65" size="1.25 0.05 1.55" material="ip_door" class="ip_vis"/>
+    <geom name="fab_win_1" type="box" pos="6.8 6.26 5.55" size="1.5 0.05 0.35" material="ip_glass" class="ip_vis"/>
+    <geom name="fab_win_2" type="box" pos="11.2 6.26 5.55" size="1.5 0.05 0.35" material="ip_glass" class="ip_vis"/>
+    <!-- Rooftop HVAC chiller units & exhaust stack -->
+    <geom name="fab_hvac_1" type="box" pos="7.0 9.5 7.25" size="0.95 0.70 0.45" material="ip_equip_gray" class="ip_col"/>
+    <geom name="fab_hvac_2" type="box" pos="10.2 9.5 7.25" size="0.95 0.70 0.45" material="ip_equip_gray" class="ip_col"/>
+    <geom name="fab_stack" type="cylinder" pos="12.2 11.8 7.80" size="0.32 1.10" material="ip_steel" class="ip_col"/>
+
+    <!-- ==================== BUILDING 2: CONTROL & OPS BUILDING (x=21.5..29.5, y=-13.2..-6.2, h=4.8m) ==================== -->
+    <geom name="ops_plinth" type="box" pos="25.5 -9.7 0.06" size="4.4 3.8 0.06" material="ip_concrete" class="ip_col"/>
+    <geom name="ops_body" type="box" pos="25.5 -9.7 2.30" size="4.0 3.3 2.24" material="ip_bldg_stucco" class="ip_col"/>
+    <geom name="ops_roof" type="box" pos="25.5 -9.7 4.70" size="4.15 3.45 0.20" material="ip_bldg_roof" class="ip_col"/>
+    <geom name="ops_band" type="box" pos="25.5 -6.36 3.75" size="4.02 0.05 0.22" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="ops_window" type="box" pos="25.5 -6.36 2.55" size="2.80 0.05 0.65" material="ip_glass" class="ip_vis"/>
+    <geom name="ops_entry" type="box" pos="23.2 -6.36 1.05" size="0.65 0.06 1.00" material="ip_door" class="ip_vis"/>
+    <geom name="ops_comms_mast" type="cylinder" pos="28.2 -11.5 6.40" size="0.08 1.60" material="ip_steel" class="ip_col"/>
+    <geom name="ops_comms_dish" type="cylinder" pos="28.2 -11.5 7.60" size="0.45 0.08" quat="0.866 0 0.5 0" material="ip_white" class="ip_col"/>
+
+    <!-- ==================== TANK FARM / SILOS (x=5.0..13.5, y=-13.5..-6.2) ==================== -->
+    <geom name="tank_pad" type="box" pos="9.2 -9.8 0.08" size="4.5 3.8 0.08" material="ip_concrete" class="ip_col"/>
+    <!-- Concrete containment bund curb -->
+    <geom name="bund_n" type="box" pos="9.2 -6.2 0.35" size="4.4 0.14 0.28" material="ip_curb" class="ip_col"/>
+    <geom name="bund_s" type="box" pos="9.2 -13.4 0.35" size="4.4 0.14 0.28" material="ip_curb" class="ip_col"/>
+    <geom name="bund_w" type="box" pos="4.9 -9.8 0.35" size="0.14 3.6 0.28" material="ip_curb" class="ip_col"/>
+    <geom name="bund_e" type="box" pos="13.5 -9.8 0.35" size="0.14 3.6 0.28" material="ip_curb" class="ip_col"/>
+    <!-- 3 Vertical Cylindrical Storage Silos -->
+    <geom name="silo_1" type="cylinder" pos="6.6 -8.4 3.05" size="1.10 2.95" material="ip_silo_silver" class="ip_col"/>
+    <geom name="silo_1_band" type="cylinder" pos="6.6 -8.4 4.85" size="1.12 0.18" material="ip_accent_blue" class="ip_vis"/>
+    <geom name="silo_1_dome" type="sphere" pos="6.6 -8.4 5.95" size="1.06" material="ip_silo_silver" class="ip_col"/>
+
+    <geom name="silo_2" type="cylinder" pos="9.4 -8.4 3.05" size="1.10 2.95" material="ip_silo_silver" class="ip_col"/>
+    <geom name="silo_2_band" type="cylinder" pos="9.4 -8.4 4.85" size="1.12 0.18" material="ip_pipe_yellow" class="ip_vis"/>
+    <geom name="silo_2_dome" type="sphere" pos="9.4 -8.4 5.95" size="1.06" material="ip_silo_silver" class="ip_col"/>
+
+    <geom name="silo_3" type="cylinder" pos="12.2 -8.4 2.55" size="0.98 2.45" material="ip_silo_silver" class="ip_col"/>
+    <geom name="silo_3_band" type="cylinder" pos="12.2 -8.4 4.10" size="1.00 0.16" material="ip_hazard_orange" class="ip_vis"/>
+    <geom name="silo_3_dome" type="sphere" pos="12.2 -8.4 4.95" size="0.94" material="ip_silo_silver" class="ip_col"/>
+
+    <!-- Horizontal pressurized storage vessel on concrete saddles -->
+    <geom name="horiz_tank" type="capsule" fromto="6.6 -11.6 1.25 11.8 -11.6 1.25" size="0.72" material="ip_white" class="ip_col"/>
+    <geom name="horiz_sad_1" type="box" pos="7.6 -11.6 0.45" size="0.22 0.65 0.45" material="ip_concrete" class="ip_col"/>
+    <geom name="horiz_sad_2" type="box" pos="10.8 -11.6 0.45" size="0.22 0.65 0.45" material="ip_concrete" class="ip_col"/>
+
+    <!-- ==================== OVERHEAD PIPE BRIDGE & INDUSTRIAL PIPEWORK (x = 13.8m, clearance 5.0m) ==================== -->
+    <!-- Steel H-frame support towers straddling the service road (y = +-4.1m, completely clear of road) -->
+    <geom name="pipe_tower_n1" type="box" pos="13.4 4.15 3.1" size="0.16 0.16 3.1" material="ip_steel" class="ip_col"/>
+    <geom name="pipe_tower_n2" type="box" pos="14.2 4.15 3.1" size="0.16 0.16 3.1" material="ip_steel" class="ip_col"/>
+    <geom name="pipe_tower_s1" type="box" pos="13.4 -4.15 3.1" size="0.16 0.16 3.1" material="ip_steel" class="ip_col"/>
+    <geom name="pipe_tower_s2" type="box" pos="14.2 -4.15 3.1" size="0.16 0.16 3.1" material="ip_steel" class="ip_col"/>
+    <!-- Overhead steel pipe-rack truss spanning y = -7.2 to +7.2 at z = 5.25m (5.0m clear flight height underneath!) -->
+    <geom name="pipe_bridge_deck" type="box" pos="13.8 0.0 5.25" size="0.52 7.2 0.18" material="ip_steel" class="ip_col"/>
+    <geom name="pipe_bridge_rail_w" type="box" pos="13.3 0.0 5.85" size="0.06 7.2 0.08" material="ip_yellow" class="ip_col"/>
+    <geom name="pipe_bridge_rail_e" type="box" pos="14.3 0.0 5.85" size="0.06 7.2 0.08" material="ip_yellow" class="ip_col"/>
+
+    <!-- 3 Parallel color-coded overhead pipelines across the pipe bridge -->
+    <geom name="pipe_steam_main" type="capsule" fromto="13.55 -8.4 5.62 13.55 7.0 5.62" size="0.16" material="ip_pipe_silver" class="ip_col"/>
+    <geom name="pipe_gas_main" type="capsule" fromto="13.85 -8.4 5.62 13.85 7.0 5.62" size="0.12" material="ip_pipe_yellow" class="ip_col"/>
+    <geom name="pipe_water_main" type="capsule" fromto="14.12 -8.4 5.62 14.12 7.0 5.62" size="0.13" material="ip_pipe_blue" class="ip_col"/>
+    <!-- Vertical risers dropping into the tank farm & fabrication hall -->
+    <geom name="pipe_riser_s1" type="capsule" fromto="13.55 -8.4 1.2 13.55 -8.4 5.62" size="0.15" material="ip_pipe_silver" class="ip_col"/>
+    <geom name="pipe_riser_s2" type="capsule" fromto="13.85 -8.4 1.2 13.85 -8.4 5.62" size="0.12" material="ip_pipe_yellow" class="ip_col"/>
+    <geom name="pipe_riser_n1" type="capsule" fromto="13.55 6.8 1.2 13.55 6.8 5.62" size="0.15" material="ip_pipe_silver" class="ip_col"/>
+    <!-- Ground-level east-west manifold pipes along north tank bund -->
+    <geom name="pipe_ground_1" type="capsule" fromto="6.6 -6.8 0.95 13.5 -6.8 0.95" size="0.11" material="ip_pipe_blue" class="ip_col"/>
+    <geom name="pipe_ground_2" type="capsule" fromto="6.6 -7.2 0.95 13.5 -7.2 0.95" size="0.10" material="ip_pipe_yellow" class="ip_col"/>
+
+    <!-- ==================== SHIPPING CONTAINERS & OUTDOOR EQUIPMENT (North-East Yard) ==================== -->
+    <geom name="yard_ne_pad" type="box" pos="25.5 9.2 0.05" size="5.2 4.2 0.05" material="ip_concrete" class="ip_col"/>
+    <!-- 20ft Shipping Containers (lower red & navy, stacked second-tier navy) -->
+    <geom name="container_red_1" type="box" pos="24.2 10.6 1.35" size="3.0 1.22 1.30" material="ip_cont_red" class="ip_col"/>
+    <geom name="container_navy_1" type="box" pos="24.2 7.8 1.35" size="3.0 1.22 1.30" material="ip_cont_navy" class="ip_col"/>
+    <geom name="container_red_top" type="box" pos="24.2 10.6 3.95" size="3.0 1.22 1.30" material="ip_cont_navy" class="ip_col"/>
+
+    <!-- Electrical Substation Transformer & Bollards (x=21.5..24.5, y=+4.2..5.8) -->
+    <geom name="substation_pad" type="box" pos="23.0 4.9 0.08" size="1.8 1.0 0.08" material="ip_concrete" class="ip_col"/>
+    <geom name="transformer_core" type="box" pos="23.0 4.9 1.05" size="1.10 0.65 0.90" material="ip_equip_gray" class="ip_col"/>
+    <geom name="transformer_ins1" type="cylinder" pos="22.4 4.9 2.25" size="0.09 0.30" material="ip_white" class="ip_col"/>
+    <geom name="transformer_ins2" type="cylinder" pos="23.0 4.9 2.25" size="0.09 0.30" material="ip_white" class="ip_col"/>
+    <geom name="transformer_ins3" type="cylinder" pos="23.6 4.9 2.25" size="0.09 0.30" material="ip_white" class="ip_col"/>
+    <geom name="sub_bollard_1" type="cylinder" pos="21.3 3.95 0.45" size="0.08 0.45" material="ip_yellow" class="ip_col"/>
+    <geom name="sub_bollard_2" type="cylinder" pos="24.7 3.95 0.45" size="0.08 0.45" material="ip_yellow" class="ip_col"/>
+
+    <!-- Utility Streetlight Poles along service road (clear of road at y = +-3.65m) -->
+    <geom name="lightpole_1" type="cylinder" pos="4.0 3.75 3.1" size="0.08 3.1" material="ip_steel" class="ip_col"/>
+    <geom name="lightarm_1" type="box" pos="4.0 3.15 6.1" size="0.08 0.60 0.07" material="ip_steel" class="ip_vis"/>
+    <geom name="lightpole_2" type="cylinder" pos="21.0 -3.75 3.1" size="0.08 3.1" material="ip_steel" class="ip_col"/>
+    <geom name="lightarm_2" type="box" pos="21.0 -3.15 6.1" size="0.08 0.60 0.07" material="ip_steel" class="ip_vis"/>
+    <geom name="lightpole_3" type="cylinder" pos="31.0 3.75 3.1" size="0.08 3.1" material="ip_steel" class="ip_col"/>
+    <geom name="lightarm_3" type="box" pos="31.0 3.15 6.1" size="0.08 0.60 0.07" material="ip_steel" class="ip_vis"/>
+
+    <!-- Roadside Utility Equipment Skid / Generator near x=10.5, y=+4.4 (provides obstacle near road edge) -->
+    <geom name="gen_skid" type="box" pos="10.2 4.55 0.88" size="1.15 0.58 0.88" material="ip_hazard_orange" class="ip_col"/>
+
+    <!-- ==================== VEGETATION: MULTI-LAYERED TREES & PERIMETER HEDGES ==================== -->
+    <!-- Tree 1 (West entry north, x=-1.5, y=+6.5) -->
+    <geom name="tree1_trunk" type="cylinder" pos="-1.5 6.5 1.45" size="0.22 1.45" material="ip_trunk" class="ip_col"/>
+    <geom name="tree1_canopy_a" type="sphere" pos="-1.5 6.5 3.55" size="1.55" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="tree1_canopy_b" type="sphere" pos="-0.7 6.9 3.95" size="1.15" material="ip_leaf_mid" class="ip_vis"/>
+    <geom name="tree1_canopy_c" type="sphere" pos="-2.1 6.0 3.30" size="1.05" material="ip_leaf_bright" class="ip_vis"/>
+
+    <!-- Tree 2 (West entry south, x=-1.2, y=-6.8) -->
+    <geom name="tree2_trunk" type="cylinder" pos="-1.2 -6.8 1.60" size="0.24 1.60" material="ip_trunk" class="ip_col"/>
+    <geom name="tree2_canopy_a" type="sphere" pos="-1.2 -6.8 3.85" size="1.65" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="tree2_canopy_b" type="sphere" pos="-0.4 -6.4 4.25" size="1.18" material="ip_leaf_bright" class="ip_vis"/>
+    <geom name="tree2_canopy_c" type="sphere" pos="-1.8 -7.3 3.45" size="1.10" material="ip_leaf_dark" class="ip_vis"/>
+
+    <!-- Tree 3 (Cross-road island north, x=19.2, y=+12.5) -->
+    <geom name="tree3_trunk" type="cylinder" pos="19.2 12.5 1.70" size="0.24 1.70" material="ip_trunk" class="ip_col"/>
+    <geom name="tree3_canopy_a" type="sphere" pos="19.2 12.5 4.05" size="1.70" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="tree3_canopy_b" type="sphere" pos="20.0 12.1 4.45" size="1.20" material="ip_leaf_mid" class="ip_vis"/>
+
+    <!-- Tree 4 (East yard north, x=32.5, y=+8.5) -->
+    <geom name="tree4_trunk" type="cylinder" pos="32.5 8.5 1.55" size="0.22 1.55" material="ip_trunk" class="ip_col"/>
+    <geom name="tree4_canopy_a" type="sphere" pos="32.5 8.5 3.65" size="1.55" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="tree4_canopy_b" type="sphere" pos="31.8 8.9 4.10" size="1.10" material="ip_leaf_bright" class="ip_vis"/>
+
+    <!-- Tree 5 (East yard south, x=33.2, y=-8.2) -->
+    <geom name="tree5_trunk" type="cylinder" pos="33.2 -8.2 1.65" size="0.24 1.65" material="ip_trunk" class="ip_col"/>
+    <geom name="tree5_canopy_a" type="sphere" pos="33.2 -8.2 3.90" size="1.65" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="tree5_canopy_b" type="sphere" pos="32.4 -7.7 4.35" size="1.15" material="ip_leaf_bright" class="ip_vis"/>
+
+    <!-- Trimmed perimeter hedges near Control Building & Entry -->
+    <geom name="hedge_ops_n" type="box" pos="26.2 -5.2 0.50" size="2.4 0.42 0.50" material="ip_leaf_dark" class="ip_col"/>
+    <geom name="hedge_entry_n" type="box" pos="1.5 4.9 0.45" size="1.8 0.40 0.45" material="ip_leaf_mid" class="ip_col"/>
+    <geom name="hedge_entry_s" type="box" pos="1.5 -4.9 0.45" size="1.8 0.40 0.45" material="ip_leaf_mid" class="ip_col"/>
+
+    <!-- Visual Goal Marker over East Service Road / Utility Yard (MuJoCo 28.0, 0.0, 3.0 -> NED 28.0, 0.0, -3.0) -->
+    <body name="goal_marker" mocap="true" pos="28.0 0.0 3.0">
+      <geom name="goal_sphere" type="sphere" size="0.48" material="ip_goal_mat" class="ip_vis"/>
+      <geom name="goal_ring" type="cylinder" size="0.72 0.03" pos="0 0 -0.6" material="ip_goal_mat" class="ip_vis"/>
+    </body>
+  </worldbody>
+</mujoco>

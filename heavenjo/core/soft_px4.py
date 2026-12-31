@@ -72,7 +72,8 @@ class SoftPX4Controller:
         dt: float,
     ) -> np.ndarray:
         mode_enum = ControlMode(mode) if isinstance(mode, str) else mode
-        act_list = [float(x) for x in np.asarray(action, dtype=np.float64).ravel()[:5]]
+        max_len = max(5, self.spec.num_rotors)
+        act_list = [float(x) for x in np.asarray(action, dtype=np.float64).ravel()[:max_len]]
         # Always compute strictly from the passed `state` snapshot (never alias live `_rust_owner`,
         # which could have been reset or stepped since `state` was captured).
         u = self._rs.compute_motor_commands(

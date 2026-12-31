@@ -49,10 +49,10 @@
         └────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Single Authoritative Physics Kernel (`crates/heavenjo-core`)**: All 6-DoF rigid-body RK4 dynamics, motor lag, aerodynamics, compliant landing-gear contact & crash detection, SoftPX4 cascaded control (`POS / VEL / ATT / CTBR / CTBR_NORM / MOTOR`), 3-layer CTBR thrust mapping, hardware-realistic `±16g / ±2000°/s` sensor saturation, domain randomization, and canonical PX4 airframe presets (`x500` `4001_gz_x500` & `iris` `10015_gazebo-classic_iris`) live exclusively in Rust Core.
+- **Single Authoritative Physics Kernel (`crates/heavenjo-core`)**: All 6-DoF rigid-body RK4 dynamics, N-rotor control allocation (`4`–`8` rotors via Moore-Penrose pseudo-inverse), motor lag, aerodynamics, compliant landing-gear contact & crash detection, SoftPX4 cascaded control (`POS / VEL / ATT / CTBR / CTBR_NORM / MOTOR`), 3-layer CTBR thrust mapping, hardware-realistic `±16g / ±2000°/s` sensor saturation, domain randomization, and **5 official PX4 airframes** (`x500` `4001_gz_x500`, `iris` `10015_gazebo-classic_iris`, `px4vision` `4006_gz_px4vision`, `typhoon_h480` `6011_gazebo-classic_typhoon_h480` 6-rotor hex, and `qav250` `4052_holybro_qav250`) live exclusively in Rust Core.
 - **Zero Silent Fallback**: `heavenjo` requires the compiled `heavenjo_rs` extension and raises `ImportError` if absent—guaranteeing bit-exact parity across RL training, Studio visualization, and PX4 SITL validation.
-- **Decoupled MuJoCo Visual & Collision Backend**: MuJoCo renders 3D/FPV RGB/D435i metric depth and evaluates exact obstacle distances via `mj_forward` only—never double-integrating drone physics.
-- **Detailed Design Docs**: See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+- **Decoupled MuJoCo Visual & Collision Backend**: MuJoCo renders 3D/FPV RGB/D435i metric depth and evaluates exact obstacle distances via `mj_forward` only—never double-integrating drone physics. Built-in scenes include `slalom_tilted_gap`, `courtyard_pillars`, `warehouse_logistics`, and `industrial_park`.
+- **Detailed Design Docs**: See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/AIRFRAMES_AND_SCENES.md](docs/AIRFRAMES_AND_SCENES.md).
 
 ---
 

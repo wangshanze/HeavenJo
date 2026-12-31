@@ -1,8 +1,9 @@
 """Official PX4-Autopilot airframe specifications — Single Source of Truth in Rust Core (`heavenjo_rs`).
 
-Builtin airframe parameters (`x500`, `iris`) are loaded directly from `heavenjo_rs` (Rust Core)
-with ZERO duplicate hardcoded constants in Python. Users may still customize fields or load YAML
-profiles and serialize them back into Rust Core via `to_rust_json()`.
+Builtin airframe parameters (`x500`, `iris`, `px4vision`, `typhoon_h480`, `qav250`) are loaded
+directly from `heavenjo_rs` (Rust Core) with ZERO duplicate hardcoded constants in Python. Users
+may still customize fields or load YAML profiles and serialize them back into Rust Core via
+`to_rust_json()`.
 """
 
 from __future__ import annotations
@@ -354,9 +355,36 @@ def make_iris_spec() -> AirframeSpec:
     )
 
 
+def make_px4vision_spec() -> AirframeSpec:
+    """Load canonical Holybro PX4Vision (`4006_gz_px4vision`) spec directly from Rust Core."""
+    return AirframeSpec.from_rust_json(
+        rust_core.get_airframe_spec_json("px4vision"),
+        description="Holybro PX4Vision Autonomy Dev Kit (PX4 4006_gz_px4vision, canonical Rust Core spec)",
+    )
+
+
+def make_typhoon_h480_spec() -> AirframeSpec:
+    """Load canonical Yuneec Typhoon H480 6-rotor hexarotor (`6011_gazebo-classic_typhoon_h480`) spec."""
+    return AirframeSpec.from_rust_json(
+        rust_core.get_airframe_spec_json("typhoon_h480"),
+        description="Yuneec Typhoon H480 Hexarotor-X (PX4 6011_gazebo-classic_typhoon_h480, canonical Rust Core spec)",
+    )
+
+
+def make_qav250_spec() -> AirframeSpec:
+    """Load canonical Holybro QAV250 agile FPV quadrotor (`4052_holybro_qav250`) spec."""
+    return AirframeSpec.from_rust_json(
+        rust_core.get_airframe_spec_json("qav250"),
+        description="Holybro QAV250 250mm FPV Racer (PX4 4052_holybro_qav250, canonical Rust Core spec)",
+    )
+
+
 BUILTIN_AIRFRAMES: Dict[str, callable] = {
     "x500": make_x500_spec,
     "iris": make_iris_spec,
+    "px4vision": make_px4vision_spec,
+    "typhoon_h480": make_typhoon_h480_spec,
+    "qav250": make_qav250_spec,
 }
 
 
