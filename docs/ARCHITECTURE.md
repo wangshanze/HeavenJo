@@ -85,3 +85,7 @@ pytest -v tests/
 cargo build --release -p heavenjo-studio
 powershell -ExecutionPolicy Bypass -File scripts/package_rust_release.ps1
 ```
+
+## 5. 研究计划
+
+[Real2Sim 机型辨识与三方验证计划](REAL2SIM_PLAN.md)
