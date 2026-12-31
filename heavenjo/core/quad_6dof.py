@@ -133,14 +133,14 @@ class Quad6DoF:
         wind_ned: Optional[np.ndarray] = None,
     ) -> QuadState:
         self._sync_mutable_fields_to_rust()
-        u = [float(motor_cmd[0]), float(motor_cmd[1]), float(motor_cmd[2]), float(motor_cmd[3])]
+        u = [float(x) for x in np.asarray(motor_cmd, dtype=np.float64).ravel()[: self.spec.num_rotors]]
         w = None if wind_ned is None else [float(wind_ned[0]), float(wind_ned[1]), float(wind_ned[2])]
         self._rs.step(u, float(dt), w)
         return self._pull_state()
 
     def motor_commands_to_target_omega(self, motor_cmd: np.ndarray, armed: bool = True) -> np.ndarray:
         self._sync_mutable_fields_to_rust()
-        u = [float(motor_cmd[0]), float(motor_cmd[1]), float(motor_cmd[2]), float(motor_cmd[3])]
+        u = [float(x) for x in np.asarray(motor_cmd, dtype=np.float64).ravel()[: self.spec.num_rotors]]
         return np.array(self._rs.motor_cmd_to_target_omega(u, bool(armed)), dtype=np.float64)
 
     def apply_collision_impulse(

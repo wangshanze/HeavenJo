@@ -31,7 +31,7 @@ foreach ($dll in $vcDlls) {
     }
 }
 
-# Bundle built-in airframes (x500, iris), scenes, MAVLink demo script & license
+# Bundle built-in airframes (x500, iris, px4vision, typhoon_h480, qav250), scenes (slalom_tilted_gap, courtyard_pillars, warehouse_logistics, industrial_park), MAVLink demo script & license
 Copy-Item (Join-Path $root "assets") -Destination (Join-Path $out "assets") -Recurse -Force
 New-Item -ItemType Directory -Force -Path (Join-Path $out "examples") | Out-Null
 Copy-Item (Join-Path $root "examples\02_mavlink_offboard_demo.py") -Destination (Join-Path $out "examples") -Force

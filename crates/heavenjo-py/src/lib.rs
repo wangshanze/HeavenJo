@@ -9,7 +9,7 @@ use heavenjo_core::{
     ControlMode, CrashConfig, DomainRandConfig, FlightFsm, PX4ControlAllocator, PX4HilBridge,
     PX4InstanceConfig, Quad6DoF, QuadState, SensorConfig, SimRng, SoftPX4Controller, ThrustMapper,
     ThrustMapperConfig, VirtualPX4Server, FLAG_ACCEL_SAT, FLAG_ARMED, FLAG_CRASHED, FLAG_GYRO_SAT,
-    FLAG_ON_GROUND,
+    FLAG_ON_GROUND, MAX_ROTORS,
 };
 use numpy::{
     IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2,
@@ -70,7 +70,7 @@ fn state_to_pydict<'py>(py: Python<'py>, s: &QuadState) -> PyResult<Bound<'py, P
     d.set_item("vel_ned", s.vel_ned)?;
     d.set_item("quat_frd_to_ned", s.quat_frd_to_ned)?;
     d.set_item("omega_frd", s.omega_frd)?;
-    d.set_item("motor_omega", s.motor_omega)?;
+    d.set_item("motor_omega", s.motor_omega_slice().to_vec())?;
     d.set_item("acc_ned", s.acc_ned)?;
     d.set_item("imu_accel_frd", s.imu_accel_frd)?;
     d.set_item("euler_rpy", s.euler_rpy())?;
@@ -117,7 +117,7 @@ fn cpu_parallel_threads() -> usize {
 
 #[pyfunction]
 fn list_builtin_airframes() -> Vec<&'static str> {
-    vec!["x500", "iris"]
+    AirframeSpec::list_builtin().to_vec()
 }
 
 #[pyfunction]
@@ -240,8 +240,9 @@ impl RustPX4ControlAllocator {
         })
     }
 
-    fn allocate(&self, torque_norm: [f64; 3], thrust_norm: f64) -> [f64; 4] {
-        self.inner.allocate(torque_norm, thrust_norm)
+    fn allocate(&self, torque_norm: [f64; 3], thrust_norm: f64) -> Vec<f64> {
+        let out = self.inner.allocate(torque_norm, thrust_norm);
+        out[..self.inner.num_rotors].to_vec()
     }
 }
 
@@ -319,9 +320,9 @@ impl RustQuadDynamics {
     }
 
     #[pyo3(signature = (motor_cmd, dt, wind_ned=None))]
-    fn step(&mut self, motor_cmd: [f64; 4], dt: f64, wind_ned: Option<[f64; 3]>) {
+    fn step(&mut self, motor_cmd: Vec<f64>, dt: f64, wind_ned: Option<[f64; 3]>) {
         self.quad
-            .step_with_wind(motor_cmd, dt, wind_ned.unwrap_or([0.0; 3]));
+            .step_with_wind(&motor_cmd, dt, wind_ned.unwrap_or([0.0; 3]));
     }
 
     /// Fuse `substeps` of controller + RK4 dynamics into a single Rust call (zero per-substep FFI overhead).
@@ -334,26 +335,20 @@ impl RustQuadDynamics {
         dt: f64,
         substeps: usize,
         wind_ned: Option<[f64; 3]>,
-    ) -> PyResult<[f64; 4]> {
+    ) -> PyResult<Vec<f64>> {
         let m = parse_mode(mode)?;
-        let mut act = [0.0_f64; 5];
-        for (i, &v) in action.iter().take(5).enumerate() {
-            act[i] = v;
-        }
-        if action.len() < 5 {
-            act[4] = f64::NAN;
-        }
+        let n_rot = self.quad.spec.num_rotors();
         let wind = wind_ned.unwrap_or([0.0; 3]);
-        let mut last_u = [0.0; 4];
+        let mut last_u = [0.0; MAX_ROTORS];
         for _ in 0..substeps.max(1) {
             last_u = if self.quad.state.armed {
-                controller.ctrl.compute_motor_commands(&self.quad.state, act, m, dt)
+                controller.ctrl.compute_motor_commands(&self.quad.state, &action, m, dt)
             } else {
-                [0.0; 4]
+                [0.0; MAX_ROTORS]
             };
-            self.quad.step_with_wind(last_u, dt, wind);
+            self.quad.step_with_wind(&last_u[..n_rot], dt, wind);
         }
-        Ok(last_u)
+        Ok(last_u[..n_rot].to_vec())
     }
 
     #[pyo3(signature = (normal_ned, penetration_m=0.0, restitution=0.35, crash_disarm=true))]
@@ -386,8 +381,9 @@ impl RustQuadDynamics {
     }
 
     #[pyo3(signature = (motor_cmd, armed=true))]
-    fn motor_cmd_to_target_omega(&self, motor_cmd: [f64; 4], armed: bool) -> [f64; 4] {
-        self.quad.motor_cmd_to_target_omega(motor_cmd, armed)
+    fn motor_cmd_to_target_omega(&self, motor_cmd: Vec<f64>, armed: bool) -> Vec<f64> {
+        let n_rot = self.quad.spec.num_rotors();
+        self.quad.motor_cmd_to_target_omega(&motor_cmd, armed)[..n_rot].to_vec()
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -397,7 +393,7 @@ impl RustQuadDynamics {
         vel_ned: [f64; 3],
         quat: [f64; 4],
         omega_frd: [f64; 3],
-        motor_omega: [f64; 4],
+        motor_omega: Vec<f64>,
         acc_ned: [f64; 3],
         imu_accel_frd: [f64; 3],
         battery_soc: f64,
@@ -408,12 +404,18 @@ impl RustQuadDynamics {
         crashed: bool,
         last_impact_speed_mps: f64,
     ) {
+        let n_rot = self.quad.spec.num_rotors();
+        let mut mw = [0.0; MAX_ROTORS];
+        for (i, &v) in motor_omega.iter().take(n_rot).enumerate() {
+            mw[i] = v;
+        }
         self.quad.state = QuadState {
             pos_ned,
             vel_ned,
             quat_frd_to_ned: quat,
             omega_frd,
-            motor_omega,
+            num_rotors: n_rot,
+            motor_omega: mw,
             acc_ned,
             imu_accel_frd,
             battery_soc,
@@ -458,16 +460,11 @@ impl RustSoftPX4Controller {
         action: Vec<f64>,
         mode: &str,
         dt: f64,
-    ) -> PyResult<[f64; 4]> {
+    ) -> PyResult<Vec<f64>> {
         let m = parse_mode(mode)?;
-        let mut act = [0.0_f64; 5];
-        for (i, &v) in action.iter().take(5).enumerate() {
-            act[i] = v;
-        }
-        if action.len() < 5 {
-            act[4] = f64::NAN;
-        }
-        Ok(self.ctrl.compute_motor_commands(&dynamics.quad.state, act, m, dt))
+        let n_rot = self.ctrl.allocator.num_rotors;
+        let out = self.ctrl.compute_motor_commands(&dynamics.quad.state, &action, m, dt);
+        Ok(out[..n_rot].to_vec())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -482,24 +479,20 @@ impl RustSoftPX4Controller {
         action: Vec<f64>,
         mode: &str,
         dt: f64,
-    ) -> PyResult<[f64; 4]> {
+    ) -> PyResult<Vec<f64>> {
         let m = parse_mode(mode)?;
-        let mut act = [0.0_f64; 5];
-        for (i, &v) in action.iter().take(5).enumerate() {
-            act[i] = v;
-        }
-        if action.len() < 5 {
-            act[4] = f64::NAN;
-        }
+        let n_rot = self.ctrl.allocator.num_rotors;
         let st = QuadState {
             pos_ned,
             vel_ned,
             quat_frd_to_ned: quat,
             omega_frd,
+            num_rotors: n_rot,
             battery_voltage,
             ..QuadState::default()
         };
-        Ok(self.ctrl.compute_motor_commands(&st, act, m, dt))
+        let out = self.ctrl.compute_motor_commands(&st, &action, m, dt);
+        Ok(out[..n_rot].to_vec())
     }
 }
 
@@ -676,8 +669,8 @@ impl RustPX4HilBridge {
         self.bridge.last_armed
     }
 
-    fn last_motor_cmd(&self) -> [f64; 4] {
-        self.bridge.last_motor_cmd
+    fn last_motor_cmd(&self) -> Vec<f64> {
+        self.bridge.last_motor_cmd.to_vec()
     }
 
     fn wsl_pid(&self) -> Option<u32> {
@@ -703,8 +696,10 @@ impl RustPX4HilBridge {
         self.bridge.stop_wsl_process();
     }
 
-    fn exchange_step_from_dynamics(&mut self, dynamics: &RustQuadDynamics) -> ([f64; 4], bool, bool) {
-        self.bridge.exchange_step(&dynamics.quad.state)
+    fn exchange_step_from_dynamics(&mut self, dynamics: &RustQuadDynamics) -> (Vec<f64>, bool, bool) {
+        let n_rot = dynamics.quad.spec.num_rotors();
+        let (u, armed, ok) = self.bridge.exchange_step(&dynamics.quad.state);
+        (u[..n_rot].to_vec(), armed, ok)
     }
 
     fn exchange_step_state(
@@ -715,7 +710,7 @@ impl RustPX4HilBridge {
         omega_frd: [f64; 3],
         imu_accel_frd: [f64; 3],
         sim_time: f64,
-    ) -> ([f64; 4], bool, bool) {
+    ) -> (Vec<f64>, bool, bool) {
         let st = QuadState {
             pos_ned,
             vel_ned,
@@ -725,7 +720,8 @@ impl RustPX4HilBridge {
             sim_time,
             ..QuadState::default()
         };
-        self.bridge.exchange_step(&st)
+        let (u, armed, ok) = self.bridge.exchange_step(&st);
+        (u.to_vec(), armed, ok)
     }
 }
 
@@ -795,16 +791,11 @@ impl RustQuadSim {
         action: Vec<f64>,
         mode: &str,
         dt_phys: f64,
-    ) -> PyResult<[f64; 4]> {
+    ) -> PyResult<Vec<f64>> {
         let m = parse_mode(mode)?;
-        let mut act = [0.0_f64; 5];
-        for (i, &v) in action.iter().take(5).enumerate() {
-            act[i] = v;
-        }
-        if action.len() < 5 {
-            act[4] = f64::NAN;
-        }
-        Ok(self.ctrl.compute_motor_commands(&self.quad.state, act, m, dt_phys))
+        let n_rot = self.quad.spec.num_rotors();
+        let out = self.ctrl.compute_motor_commands(&self.quad.state, &action, m, dt_phys);
+        Ok(out[..n_rot].to_vec())
     }
 
     /// Step `substeps` RK4 ticks at `dt_phys` (returns 13D ground-truth state).
@@ -818,17 +809,11 @@ impl RustQuadSim {
         wind_ned: Option<[f64; 3]>,
     ) -> PyResult<[f64; 13]> {
         let m = parse_mode(mode)?;
-        let mut act = [0.0_f64; 5];
-        for (i, &v) in action.iter().take(5).enumerate() {
-            act[i] = v;
-        }
-        if action.len() < 5 {
-            act[4] = f64::NAN;
-        }
+        let n_rot = self.quad.spec.num_rotors();
         let wind = wind_ned.unwrap_or([0.0; 3]);
         for _ in 0..substeps.max(1) {
-            let u = self.ctrl.compute_motor_commands(&self.quad.state, act, m, dt_phys);
-            self.quad.step_with_wind(u, dt_phys, wind);
+            let u = self.ctrl.compute_motor_commands(&self.quad.state, &action, m, dt_phys);
+            self.quad.step_with_wind(&u[..n_rot], dt_phys, wind);
         }
         Ok(self.state_13d())
     }
@@ -852,8 +837,8 @@ impl RustQuadSim {
         meas_to_pydict(py, &meas)
     }
 
-    fn motor_omega(&self) -> [f64; 4] {
-        self.quad.state.motor_omega
+    fn motor_omega(&self) -> Vec<f64> {
+        self.quad.state.motor_omega_slice().to_vec()
     }
 
     fn sim_time(&self) -> f64 {
@@ -978,6 +963,11 @@ impl RustBatchQuadSim {
     #[getter]
     fn num_envs(&self) -> usize {
         self.inner.len()
+    }
+
+    #[getter]
+    fn num_rotors(&self) -> usize {
+        self.inner.num_rotors()
     }
 
     fn __len__(&self) -> usize {
@@ -1134,17 +1124,23 @@ impl RustBatchQuadSim {
     ) -> PyResult<()> {
         let m = parse_mode(mode)?;
         let n = self.inner.len();
+        let n_rot = self.inner.num_rotors();
         let act_shape = actions.shape();
-        if act_shape[0] != n || (act_shape[1] != 4 && act_shape[1] != 5) {
+        let valid_act = if m == ControlMode::Motor {
+            act_shape[1] == n_rot
+        } else {
+            act_shape[1] == 4 || act_shape[1] == 5
+        };
+        if act_shape[0] != n || !valid_act {
             return Err(PyValueError::new_err(format!(
-                "actions must have shape ({n}, 4) or ({n}, 5), got ({}, {})",
+                "actions shape ({}, {}) invalid for num_envs={n}, mode={mode}, num_rotors={n_rot}",
                 act_shape[0], act_shape[1]
             )));
         }
         if out_gt.shape() != [n, 13]
             || out_obs.shape() != [n, 13]
             || out_imu.shape() != [n, 6]
-            || out_motor.shape() != [n, 4]
+            || out_motor.shape() != [n, n_rot]
             || out_flags.shape() != [n]
         {
             return Err(PyValueError::new_err("Output buffer shape mismatch"));
@@ -1197,10 +1193,16 @@ impl RustBatchQuadSim {
     )> {
         let m = parse_mode(mode)?;
         let n = self.inner.len();
+        let n_rot = self.inner.num_rotors();
         let act_shape = actions.shape();
-        if act_shape[0] != n || (act_shape[1] != 4 && act_shape[1] != 5) {
+        let valid_act = if m == ControlMode::Motor {
+            act_shape[1] == n_rot
+        } else {
+            act_shape[1] == 4 || act_shape[1] == 5
+        };
+        if act_shape[0] != n || !valid_act {
             return Err(PyValueError::new_err(format!(
-                "actions must have shape ({n}, 4) or ({n}, 5), got ({}, {})",
+                "actions shape ({}, {}) invalid for num_envs={n}, mode={mode}, num_rotors={n_rot}",
                 act_shape[0], act_shape[1]
             )));
         }
@@ -1212,7 +1214,7 @@ impl RustBatchQuadSim {
         let mut gt = vec![0.0_f64; n * 13];
         let mut obs = vec![0.0_f64; n * 13];
         let mut imu = vec![0.0_f64; n * 6];
-        let mut mot = vec![0.0_f64; n * 4];
+        let mut mot = vec![0.0_f64; n * n_rot];
         let mut flg = vec![0_u8; n];
 
         py.allow_threads(|| {
@@ -1226,7 +1228,7 @@ impl RustBatchQuadSim {
             gt.into_pyarray_bound(py).reshape([n, 13])?,
             obs.into_pyarray_bound(py).reshape([n, 13])?,
             imu.into_pyarray_bound(py).reshape([n, 6])?,
-            mot.into_pyarray_bound(py).reshape([n, 4])?,
+            mot.into_pyarray_bound(py).reshape([n, n_rot])?,
             flg.into_pyarray_bound(py),
         ))
     }
@@ -1246,28 +1248,33 @@ impl RustBatchQuadSim {
             return Ok(gt);
         }
         // Fallback for Python list-of-lists `[[a0, a1, a2, a3], ...]`
-        let rows: Vec<[f64; 4]> = actions.extract()?;
+        let rows: Vec<Vec<f64>> = actions.extract()?;
         let n = self.inner.len();
-        if rows.len() != n {
+        let n_rot = self.inner.num_rotors();
+        if rows.len() != n || rows.is_empty() {
             return Err(PyValueError::new_err("actions length must match num_envs"));
+        }
+        let act_dim = rows[0].len();
+        if rows.iter().any(|r| r.len() != act_dim) {
+            return Err(PyValueError::new_err("all action rows must have equal length"));
         }
         let m = parse_mode(mode)?;
         let flat_acts: Vec<f64> = rows.into_iter().flatten().collect();
         let mut gt = vec![0.0_f64; n * 13];
         let mut obs = vec![0.0_f64; n * 13];
         let mut imu = vec![0.0_f64; n * 6];
-        let mut mot = vec![0.0_f64; n * 4];
+        let mut mot = vec![0.0_f64; n * n_rot];
         let mut flg = vec![0_u8; n];
         py.allow_threads(|| {
             self.inner.step_batch_flat(
-                &flat_acts, 4, m, dt_phys, substeps, &mut gt, &mut obs, &mut imu, &mut mot,
+                &flat_acts, act_dim, m, dt_phys, substeps, &mut gt, &mut obs, &mut imu, &mut mot,
                 &mut flg,
             );
         });
         Ok(gt.into_pyarray_bound(py).reshape([n, 13])?)
     }
 
-    /// Snapshot current states without advancing physics: returns `(gt_N13, obs_N13, imu_N6, motor_N4, flags_N)`.
+    /// Snapshot current states without advancing physics: returns `(gt_N13, obs_N13, imu_N6, motor_N_rot, flags_N)`.
     #[allow(clippy::type_complexity)]
     fn get_states<'py>(
         &self,
@@ -1280,10 +1287,11 @@ impl RustBatchQuadSim {
         Bound<'py, PyArray1<u8>>,
     )> {
         let n = self.inner.len();
+        let n_rot = self.inner.num_rotors();
         let mut gt = vec![0.0_f64; n * 13];
         let mut obs = vec![0.0_f64; n * 13];
         let mut imu = vec![0.0_f64; n * 6];
-        let mut mot = vec![0.0_f64; n * 4];
+        let mut mot = vec![0.0_f64; n * n_rot];
         let mut flg = vec![0_u8; n];
         self.inner
             .write_states_flat(&mut gt, &mut obs, &mut imu, &mut mot, &mut flg);
@@ -1291,7 +1299,7 @@ impl RustBatchQuadSim {
             gt.into_pyarray_bound(py).reshape([n, 13])?,
             obs.into_pyarray_bound(py).reshape([n, 13])?,
             imu.into_pyarray_bound(py).reshape([n, 6])?,
-            mot.into_pyarray_bound(py).reshape([n, 4])?,
+            mot.into_pyarray_bound(py).reshape([n, n_rot])?,
             flg.into_pyarray_bound(py),
         ))
     }
@@ -1328,7 +1336,7 @@ pub struct RustSoftPx4MavSim {
     ctrl: SoftPX4Controller,
     srv: VirtualPX4Server,
     last_cmd: (ControlMode, [f64; 5], bool),
-    last_motor_cmd: [f64; 4],
+    last_motor_cmd: [f64; MAX_ROTORS],
 }
 
 #[pymethods]
@@ -1349,7 +1357,7 @@ impl RustSoftPx4MavSim {
             ctrl,
             srv,
             last_cmd: (ControlMode::Motor, [0.0; 5], false),
-            last_motor_cmd: [0.0; 4],
+            last_motor_cmd: [0.0; MAX_ROTORS],
         })
     }
 
@@ -1377,25 +1385,27 @@ impl RustSoftPx4MavSim {
         self.srv.hold_pos_ned = pos_ned;
         self.srv.hold_yaw = 0.0;
         self.last_cmd = (ControlMode::Motor, [0.0; 5], armed);
-        self.last_motor_cmd = [0.0; 4];
+        self.last_motor_cmd = [0.0; MAX_ROTORS];
     }
 
     #[pyo3(signature = (dt_phys=0.004))]
     fn tick(&mut self, dt_phys: f64) {
         self.last_cmd = self.srv.poll(&self.quad.state);
         let (mode, act, armed) = self.last_cmd;
+        let n_rot = self.spec.num_rotors();
         self.quad.state.armed = armed;
         let u = if armed {
-            self.ctrl.compute_motor_commands(&self.quad.state, act, mode, dt_phys)
+            self.ctrl.compute_motor_commands(&self.quad.state, &act, mode, dt_phys)
         } else {
-            [0.0; 4]
+            [0.0; MAX_ROTORS]
         };
         self.last_motor_cmd = u;
-        self.quad.step(u, dt_phys);
+        self.quad.step(&u[..n_rot], dt_phys);
     }
 
     fn snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let s = self.quad.state;
+        let n_rot = self.spec.num_rotors();
         let d = PyDict::new_bound(py);
         d.set_item("sim_time", s.sim_time)?;
         d.set_item("pos_ned", s.pos_ned)?;
@@ -1403,8 +1413,8 @@ impl RustSoftPx4MavSim {
         d.set_item("quat", s.quat_frd_to_ned)?;
         d.set_item("euler_rpy", s.euler_rpy())?;
         d.set_item("omega_frd", s.omega_frd)?;
-        d.set_item("motor_cmd", self.last_motor_cmd)?;
-        d.set_item("motor_omega", s.motor_omega)?;
+        d.set_item("motor_cmd", self.last_motor_cmd[..n_rot].to_vec())?;
+        d.set_item("motor_omega", s.motor_omega_slice().to_vec())?;
         d.set_item("armed", s.armed)?;
         d.set_item("on_ground", s.on_ground)?;
         d.set_item("crashed", s.crashed)?;
@@ -1419,7 +1429,7 @@ pub struct RustSitlSim {
     spec: AirframeSpec,
     quad: Quad6DoF,
     bridge: PX4HilBridge,
-    last_motor_cmd: [f64; 4],
+    last_motor_cmd: [f64; MAX_ROTORS],
 }
 
 #[pymethods]
@@ -1442,7 +1452,7 @@ impl RustSitlSim {
             spec,
             quad,
             bridge,
-            last_motor_cmd: [0.0; 4],
+            last_motor_cmd: [0.0; MAX_ROTORS],
         })
     }
 
@@ -1479,7 +1489,7 @@ impl RustSitlSim {
     fn reset(&mut self, pos_ned: [f64; 3], hover_init: bool, armed: bool) {
         self.quad
             .reset(pos_ned, [0.0; 3], [1.0, 0.0, 0.0, 0.0], hover_init, armed);
-        self.last_motor_cmd = [0.0; 4];
+        self.last_motor_cmd = [0.0; MAX_ROTORS];
     }
 
     fn accept_if_pending(&mut self) -> bool {
@@ -1490,15 +1500,17 @@ impl RustSitlSim {
     fn exchange_step(&mut self, dt_phys: f64) -> bool {
         let (u, armed, ok) = self.bridge.exchange_step(&self.quad.state);
         if ok {
+            let n_rot = self.spec.num_rotors();
             self.quad.state.armed = armed;
             self.last_motor_cmd = u;
-            self.quad.step(u, dt_phys);
+            self.quad.step(&u[..n_rot], dt_phys);
         }
         ok
     }
 
     fn snapshot<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let s = self.quad.state;
+        let n_rot = self.spec.num_rotors();
         let d = PyDict::new_bound(py);
         d.set_item("sim_time", s.sim_time)?;
         d.set_item("pos_ned", s.pos_ned)?;
@@ -1506,8 +1518,8 @@ impl RustSitlSim {
         d.set_item("quat", s.quat_frd_to_ned)?;
         d.set_item("euler_rpy", s.euler_rpy())?;
         d.set_item("omega_frd", s.omega_frd)?;
-        d.set_item("motor_cmd", self.last_motor_cmd)?;
-        d.set_item("motor_omega", s.motor_omega)?;
+        d.set_item("motor_cmd", self.last_motor_cmd[..n_rot].to_vec())?;
+        d.set_item("motor_omega", s.motor_omega_slice().to_vec())?;
         d.set_item("armed", s.armed)?;
         d.set_item("on_ground", s.on_ground)?;
         d.set_item("crashed", s.crashed)?;

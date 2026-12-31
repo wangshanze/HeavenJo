@@ -38,6 +38,9 @@ all = [
     "heavenjo[mavlink,dev]",
 ]
 
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["heavenjo*"]
+[tool.setuptools]
+packages = ["heavenjo", "heavenjo.core", "heavenjo.sim", "heavenjo.mavlink", "heavenjo.assets"]
+package-dir = {"heavenjo.assets" = "assets"}
+
+[tool.setuptools.package-data]
+"heavenjo.assets" = ["scenes/*.xml", "scenes/textures/*.png", "drones/*/*.xml", "drones/*/meshes/*.stl"]

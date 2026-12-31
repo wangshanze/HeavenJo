@@ -205,7 +205,8 @@ class HeavenJoEnv(gym.Env):
         wind_ned: Optional[np.ndarray] = None,
     ) -> Tuple[Dict[str, np.ndarray], float, bool, bool, Dict[str, Any]]:
         active_mode = self.control_mode if mode is None else (ControlMode(mode) if isinstance(mode, str) else mode)
-        act_list = [float(x) for x in np.asarray(action, dtype=np.float64).ravel()[:5]]
+        max_len = max(5, self.spec_cfg.num_rotors)
+        act_list = [float(x) for x in np.asarray(action, dtype=np.float64).ravel()[:max_len]]
         wind = None if wind_ned is None else [float(wind_ned[0]), float(wind_ned[1]), float(wind_ned[2])]
 
         self.dynamics._sync_mutable_fields_to_rust()

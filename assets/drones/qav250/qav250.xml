@@ -1,0 +1,98 @@
+<mujoco model="heavenjo_qav250">
+  <!-- Official PX4 Holybro QAV250 Agile 250mm FPV Racing Quadrotor (`4052_holybro_qav250`) fragment (FLU body frame).
+       Exact 250mm diagonal square-X rotor coordinates:
+         prop0 (FR, CCW): (+0.0884, -0.0884, +0.025)
+         prop1 (RL, CCW): (-0.0884, +0.0884, +0.025)
+         prop2 (FL, CW):  (+0.0884, +0.0884, +0.025)
+         prop3 (RR, CW):  (-0.0884, -0.0884, +0.025) -->
+  <compiler inertiafromgeom="false" autolimits="true" angle="degree"/>
+
+  <asset>
+    <material name="qav_carbon" rgba="0.11 0.12 0.14 1" specular="0.35" shininess="0.45"/>
+    <material name="qav_red" rgba="0.88 0.14 0.16 1" specular="0.65" shininess="0.70"/>
+    <material name="qav_lipo" rgba="0.96 0.78 0.10 1" specular="0.35" shininess="0.40"/>
+    <material name="qav_strap" rgba="0.10 0.10 0.12 1"/>
+    <material name="qav_lens" rgba="0.06 0.08 0.14 1" specular="0.90" shininess="0.85"/>
+    <material name="qav_prop_front" rgba="1.00 0.34 0.06 0.92"/>
+    <material name="qav_prop_rear" rgba="0.22 0.92 0.32 0.92"/>
+  </asset>
+
+  <default>
+    <default class="hj_qav_visual">
+      <geom group="2" contype="0" conaffinity="0"/>
+    </default>
+    <default class="hj_qav_collision">
+      <geom group="3" condim="1" contype="1" conaffinity="1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="drone" mocap="true" pos="0 0 1.5" quat="1 0 0 0">
+      <!-- Slim matte-carbon QAV250 unibody lower plate + upper deck + red aluminum standoffs -->
+      <geom name="qav_bottom_plate" type="box" size="0.095 0.036 0.003" pos="0 0 -0.014" material="qav_carbon" class="hj_qav_visual"/>
+      <geom name="qav_fc_stack" type="box" size="0.024 0.024 0.012" pos="0.0 0 0.001" material="qav_strap" class="hj_qav_visual"/>
+      <geom name="qav_top_plate" type="box" size="0.088 0.030 0.0025" pos="-0.004 0 0.018" material="qav_carbon" class="hj_qav_visual"/>
+
+      <!-- 4 Red anodized standoffs -->
+      <geom name="qav_post_fl" type="cylinder" size="0.003 0.016" pos="0.062 0.024 0.002" material="qav_red" class="hj_qav_visual"/>
+      <geom name="qav_post_fr" type="cylinder" size="0.003 0.016" pos="0.062 -0.024 0.002" material="qav_red" class="hj_qav_visual"/>
+      <geom name="qav_post_rl" type="cylinder" size="0.003 0.016" pos="-0.068 0.024 0.002" material="qav_red" class="hj_qav_visual"/>
+      <geom name="qav_post_rr" type="cylinder" size="0.003 0.016" pos="-0.068 -0.024 0.002" material="qav_red" class="hj_qav_visual"/>
+
+      <!-- Top-mounted 4S 1500mAh racing LiPo + Velcro strap -->
+      <geom name="qav_lipo_pack" type="box" size="0.042 0.018 0.015" pos="-0.018 0 0.036" material="qav_lipo" class="hj_qav_visual"/>
+      <geom name="qav_lipo_strap" type="box" size="0.010 0.020 0.0165" pos="-0.018 0 0.036" material="qav_strap" class="hj_qav_visual"/>
+
+      <!-- Front micro FPV camera + rear VTX stub antenna -->
+      <geom name="qav_fpv_body" type="box" size="0.012 0.014 0.012" pos="0.078 0 0.004" material="qav_red" class="hj_qav_visual"/>
+      <geom name="qav_fpv_lens" type="cylinder" size="0.008 0.008" pos="0.092 0 0.006" quat="0.7071 0 0.7071 0" material="qav_lens" class="hj_qav_visual"/>
+      <geom name="qav_vtx_ant" type="capsule" fromto="-0.082 0 0.018 -0.105 0 0.056" size="0.003" material="qav_strap" class="hj_qav_visual"/>
+      <geom name="qav_vtx_cap" type="sphere" size="0.007" pos="-0.107 0 0.058" material="qav_red" class="hj_qav_visual"/>
+
+      <!-- Compact 250mm carbon flat-plate X arms -->
+      <geom name="qav_arm_fr" type="capsule" fromto="0.030 -0.024 -0.010 0.0884 -0.0884 -0.005" size="0.008" material="qav_carbon" class="hj_qav_visual"/>
+      <geom name="qav_arm_rl" type="capsule" fromto="-0.030 0.024 -0.010 -0.0884 0.0884 -0.005" size="0.008" material="qav_carbon" class="hj_qav_visual"/>
+      <geom name="qav_arm_fl" type="capsule" fromto="0.030 0.024 -0.010 0.0884 0.0884 -0.005" size="0.008" material="qav_carbon" class="hj_qav_visual"/>
+      <geom name="qav_arm_rr" type="capsule" fromto="-0.030 -0.024 -0.010 -0.0884 -0.0884 -0.005" size="0.008" material="qav_carbon" class="hj_qav_visual"/>
+
+      <!-- Low-slung rubber motor landing pads (landing_gear_height = 0.055m) -->
+      <geom name="qav_pad_fr" type="cylinder" size="0.009 0.020" pos="0.0884 -0.0884 -0.032" material="qav_strap" class="hj_qav_visual"/>
+      <geom name="qav_pad_rl" type="cylinder" size="0.009 0.020" pos="-0.0884 0.0884 -0.032" material="qav_strap" class="hj_qav_visual"/>
+      <geom name="qav_pad_fl" type="cylinder" size="0.009 0.020" pos="0.0884 0.0884 -0.032" material="qav_strap" class="hj_qav_visual"/>
+      <geom name="qav_pad_rr" type="cylinder" size="0.009 0.020" pos="-0.0884 -0.0884 -0.032" material="qav_strap" class="hj_qav_visual"/>
+
+      <!-- 4 Red 2205 brushless motors & 5-inch racing props (neon orange front, electric lime rear) -->
+      <body name="prop0" pos="0.0884 -0.0884 0.025">
+        <geom type="cylinder" size="0.013 0.011" pos="0 0 -0.012" material="qav_red" class="hj_qav_visual"/>
+        <geom type="box" size="0.063 0.009 0.002" material="qav_prop_front" class="hj_qav_visual"/>
+        <geom type="box" size="0.009 0.063 0.002" material="qav_prop_front" class="hj_qav_visual"/>
+        <geom type="cylinder" size="0.064 0.0015" rgba="1.0 0.34 0.06 0.22" class="hj_qav_visual"/>
+      </body>
+      <body name="prop1" pos="-0.0884 0.0884 0.025">
+        <geom type="cylinder" size="0.013 0.011" pos="0 0 -0.012" material="qav_red" class="hj_qav_visual"/>
+        <geom type="box" size="0.063 0.009 0.002" material="qav_prop_rear" class="hj_qav_visual"/>
+        <geom type="box" size="0.009 0.063 0.002" material="qav_prop_rear" class="hj_qav_visual"/>
+        <geom type="cylinder" size="0.064 0.0015" rgba="0.22 0.92 0.32 0.22" class="hj_qav_visual"/>
+      </body>
+      <body name="prop2" pos="0.0884 0.0884 0.025">
+        <geom type="cylinder" size="0.013 0.011" pos="0 0 -0.012" material="qav_red" class="hj_qav_visual"/>
+        <geom type="box" size="0.063 0.009 0.002" material="qav_prop_front" class="hj_qav_visual"/>
+        <geom type="box" size="0.009 0.063 0.002" material="qav_prop_front" class="hj_qav_visual"/>
+        <geom type="cylinder" size="0.064 0.0015" rgba="1.0 0.34 0.06 0.22" class="hj_qav_visual"/>
+      </body>
+      <body name="prop3" pos="-0.0884 -0.0884 0.025">
+        <geom type="cylinder" size="0.013 0.011" pos="0 0 -0.012" material="qav_red" class="hj_qav_visual"/>
+        <geom type="box" size="0.063 0.009 0.002" material="qav_prop_rear" class="hj_qav_visual"/>
+        <geom type="box" size="0.009 0.063 0.002" material="qav_prop_rear" class="hj_qav_visual"/>
+        <geom type="cylinder" size="0.064 0.0015" rgba="0.22 0.92 0.32 0.22" class="hj_qav_visual"/>
+      </body>
+
+      <!-- Collision cylinder matching compact 250mm racer footprint (radius=0.19m) -->
+      <geom name="drone_col_sphere" type="cylinder" size="0.19 0.055" pos="0 0 0.0" class="hj_qav_collision" rgba="1 0 0 0.25"/>
+
+      <!-- Onboard FPV camera & chase camera -->
+      <camera name="fpv_cam" pos="0.11 0.0 0.012" xyaxes="0 -1 0 0 0 1" fovy="58"/>
+      <camera name="track_cam" pos="-1.15 0.0 0.45" xyaxes="0 -1 0 0.35 0 0.94" fovy="55"/>
+    </body>
+  </worldbody>
+</mujoco>

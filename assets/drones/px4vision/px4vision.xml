@@ -1,0 +1,93 @@
+<mujoco model="heavenjo_px4vision">
+  <!-- Official PX4 Holybro PX4Vision Autonomy Dev Kit (`4006_gz_px4vision`) visual & collision fragment (FLU body frame).
+       Rotor geometry matches upstream PX4 Tools/simulation/gz/models/px4vision/model.sdf exactly:
+         rotor_0 (FR, CCW): (+0.0935, -0.107, +0.030)
+         rotor_1 (RL, CCW): (-0.0935, +0.107, +0.030)
+         rotor_2 (FL, CW):  (+0.0935, +0.107, +0.030)
+         rotor_3 (RR, CW):  (-0.0935, -0.107, +0.030) -->
+  <compiler inertiafromgeom="false" autolimits="true" angle="degree"/>
+
+  <asset>
+    <material name="pv_carbon" rgba="0.13 0.14 0.16 1" specular="0.35" shininess="0.45"/>
+    <material name="pv_shell" rgba="0.20 0.22 0.25 1" specular="0.30" shininess="0.35"/>
+    <material name="pv_teal" rgba="0.06 0.68 0.72 1" specular="0.40" shininess="0.50"/>
+    <material name="pv_metal" rgba="0.62 0.65 0.70 1" specular="0.65" shininess="0.60"/>
+    <material name="pv_lens" rgba="0.05 0.08 0.14 1" specular="0.85" shininess="0.80"/>
+    <material name="pv_prop_ccw" rgba="0.08 0.76 0.78 0.88"/>
+    <material name="pv_prop_cw" rgba="0.96 0.62 0.12 0.88"/>
+    <material name="pv_leg" rgba="0.11 0.11 0.13 1"/>
+  </asset>
+
+  <default>
+    <default class="hj_pv_visual">
+      <geom group="2" contype="0" conaffinity="0"/>
+    </default>
+    <default class="hj_pv_collision">
+      <geom group="3" condim="1" contype="1" conaffinity="1"/>
+    </default>
+  </default>
+
+  <worldbody>
+    <body name="drone" mocap="true" pos="0 0 1.5" quat="1 0 0 0">
+      <!-- Compact dual-deck autonomy chassis (Pixhawk + UpCore companion computer stack) -->
+      <geom name="pv_lower_plate" type="box" size="0.088 0.062 0.008" pos="0 0 -0.022" material="pv_carbon" class="hj_pv_visual"/>
+      <geom name="pv_core_box" type="box" size="0.072 0.050 0.024" pos="-0.004 0 0.004" material="pv_shell" class="hj_pv_visual"/>
+      <geom name="pv_upper_plate" type="box" size="0.086 0.058 0.006" pos="0 0 0.032" material="pv_carbon" class="hj_pv_visual"/>
+      <geom name="pv_accent_l" type="box" size="0.068 0.004 0.006" pos="0 0.053 0.016" material="pv_teal" class="hj_pv_visual"/>
+      <geom name="pv_accent_r" type="box" size="0.068 0.004 0.006" pos="0 -0.053 0.016" material="pv_teal" class="hj_pv_visual"/>
+      <!-- Underslung 4S battery pack -->
+      <geom name="pv_battery" type="box" size="0.056 0.024 0.018" pos="-0.006 0 -0.048" material="pv_leg" class="hj_pv_visual"/>
+
+      <!-- Front stereo / depth camera pod (Structure Core / D435 style visor) -->
+      <geom name="pv_vision_pod" type="box" size="0.016 0.048 0.016" pos="0.095 0 0.002" material="pv_metal" class="hj_pv_visual"/>
+      <geom name="pv_lens_l" type="cylinder" size="0.007 0.005" pos="0.111 0.024 0.002" quat="0.7071 0 0.7071 0" material="pv_lens" class="hj_pv_visual"/>
+      <geom name="pv_lens_r" type="cylinder" size="0.007 0.005" pos="0.111 -0.024 0.002" quat="0.7071 0 0.7071 0" material="pv_lens" class="hj_pv_visual"/>
+      <geom name="pv_lens_c" type="cylinder" size="0.006 0.005" pos="0.111 0.0 0.002" quat="0.7071 0 0.7071 0" material="pv_teal" class="hj_pv_visual"/>
+
+      <!-- Top GPS mast & puck -->
+      <geom name="pv_gps_mast" type="cylinder" size="0.004 0.028" pos="-0.032 0 0.060" material="pv_carbon" class="hj_pv_visual"/>
+      <geom name="pv_gps_puck" type="cylinder" size="0.024 0.007" pos="-0.032 0 0.090" material="pv_shell" class="hj_pv_visual"/>
+
+      <!-- 4 Compact arms to exact PX4Vision FLU rotor hubs (+-0.0935, +-0.107, +0.03) -->
+      <geom name="pv_arm_fr" type="capsule" fromto="0.035 -0.035 0.005 0.0935 -0.107 0.014" size="0.009" material="pv_carbon" class="hj_pv_visual"/>
+      <geom name="pv_arm_rl" type="capsule" fromto="-0.035 0.035 0.005 -0.0935 0.107 0.014" size="0.009" material="pv_carbon" class="hj_pv_visual"/>
+      <geom name="pv_arm_fl" type="capsule" fromto="0.035 0.035 0.005 0.0935 0.107 0.014" size="0.009" material="pv_carbon" class="hj_pv_visual"/>
+      <geom name="pv_arm_rr" type="capsule" fromto="-0.035 -0.035 0.005 -0.0935 -0.107 0.014" size="0.009" material="pv_carbon" class="hj_pv_visual"/>
+
+      <!-- 4 Compact carbon landing feet (landing_gear_height = 0.11m) -->
+      <geom name="pv_leg_fr" type="capsule" fromto="0.072 -0.082 -0.005 0.082 -0.092 -0.105" size="0.006" material="pv_leg" class="hj_pv_visual"/>
+      <geom name="pv_leg_fl" type="capsule" fromto="0.072 0.082 -0.005 0.082 0.092 -0.105" size="0.006" material="pv_leg" class="hj_pv_visual"/>
+      <geom name="pv_leg_rl" type="capsule" fromto="-0.072 0.082 -0.005 -0.082 0.092 -0.105" size="0.006" material="pv_leg" class="hj_pv_visual"/>
+      <geom name="pv_leg_rr" type="capsule" fromto="-0.072 -0.082 -0.005 -0.082 -0.092 -0.105" size="0.006" material="pv_leg" class="hj_pv_visual"/>
+
+      <!-- 4 Motors & 6-inch Propellers at exact PX4 px4vision/model.sdf coordinates -->
+      <body name="prop0" pos="0.0935 -0.107 0.030">
+        <geom type="cylinder" size="0.015 0.011" pos="0 0 -0.008" material="pv_metal" class="hj_pv_visual"/>
+        <geom type="box" size="0.080 0.011 0.0025" material="pv_prop_ccw" class="hj_pv_visual"/>
+        <geom type="cylinder" size="0.082 0.0018" rgba="0.08 0.76 0.78 0.18" class="hj_pv_visual"/>
+      </body>
+      <body name="prop1" pos="-0.0935 0.107 0.030">
+        <geom type="cylinder" size="0.015 0.011" pos="0 0 -0.008" material="pv_metal" class="hj_pv_visual"/>
+        <geom type="box" size="0.080 0.011 0.0025" material="pv_prop_ccw" class="hj_pv_visual"/>
+        <geom type="cylinder" size="0.082 0.0018" rgba="0.08 0.76 0.78 0.18" class="hj_pv_visual"/>
+      </body>
+      <body name="prop2" pos="0.0935 0.107 0.030">
+        <geom type="cylinder" size="0.015 0.011" pos="0 0 -0.008" material="pv_metal" class="hj_pv_visual"/>
+        <geom type="box" size="0.080 0.011 0.0025" material="pv_prop_cw" class="hj_pv_visual"/>
+        <geom type="cylinder" size="0.082 0.0018" rgba="0.96 0.62 0.12 0.18" class="hj_pv_visual"/>
+      </body>
+      <body name="prop3" pos="-0.0935 -0.107 0.030">
+        <geom type="cylinder" size="0.015 0.011" pos="0 0 -0.008" material="pv_metal" class="hj_pv_visual"/>
+        <geom type="box" size="0.080 0.011 0.0025" material="pv_prop_cw" class="hj_pv_visual"/>
+        <geom type="cylinder" size="0.082 0.0018" rgba="0.96 0.62 0.12 0.18" class="hj_pv_visual"/>
+      </body>
+
+      <!-- Collision cylinder matching compact PX4Vision footprint (radius=0.24m) -->
+      <geom name="drone_col_sphere" type="cylinder" size="0.24 0.10" pos="0 0 0.0" class="hj_pv_collision" rgba="1 0 0 0.25"/>
+
+      <!-- Onboard FPV stereo camera (cleanly ahead of visor x=0.116) & chase camera -->
+      <camera name="fpv_cam" pos="0.13 0.0 0.005" xyaxes="0 -1 0 0 0 1" fovy="58"/>
+      <camera name="track_cam" pos="-1.4 0.0 0.55" xyaxes="0 -1 0 0.35 0 0.94" fovy="55"/>
+    </body>
+  </worldbody>
+</mujoco>

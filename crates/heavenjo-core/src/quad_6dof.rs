@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::airframes::AirframeSpec;
+use crate::airframes::{AirframeSpec, MAX_ROTORS};
 use crate::frames::{
     mat3_mul_v3, mat3_t_mul_v3, normalize_quat, quat_to_euler, quat_to_rotmat,
     v3_cross, v3_dot, v3_norm, Quat, Vec3, GRAVITY,
@@ -36,7 +36,8 @@ pub struct QuadState {
     pub vel_ned: Vec3,
     pub quat_frd_to_ned: Quat,
     pub omega_frd: Vec3,
-    pub motor_omega: [f64; 4],
+    pub num_rotors: usize,
+    pub motor_omega: [f64; MAX_ROTORS],
     /// Unclipped true inertial acceleration in NED [m/s^2] (`(v_new - v_old) / dt`).
     pub acc_ned: Vec3,
     /// Unclipped true specific force in body FRD [m/s^2] (`R^T (acc_ned - g_ned)`).
@@ -57,7 +58,8 @@ impl Default for QuadState {
             vel_ned: [0.0; 3],
             quat_frd_to_ned: [1.0, 0.0, 0.0, 0.0],
             omega_frd: [0.0; 3],
-            motor_omega: [0.0; 4],
+            num_rotors: 4,
+            motor_omega: [0.0; MAX_ROTORS],
             acc_ned: [0.0; 3],
             imu_accel_frd: [0.0, 0.0, -GRAVITY],
             battery_soc: 1.0,
@@ -72,6 +74,11 @@ impl Default for QuadState {
 }
 
 impl QuadState {
+    #[inline]
+    pub fn motor_omega_slice(&self) -> &[f64] {
+        &self.motor_omega[..self.num_rotors.min(MAX_ROTORS)]
+    }
+
     #[inline]
     pub fn euler_rpy(&self) -> Vec3 {
         quat_to_euler(self.quat_frd_to_ned)
@@ -120,6 +127,7 @@ impl Quad6DoF {
             1.0 / spec.inertia_diag[2].max(1e-9),
         ];
         self.spec = spec;
+        self.state.num_rotors = self.spec.num_rotors();
     }
 
     pub fn reset_with_soc(
@@ -140,18 +148,24 @@ impl Quad6DoF {
         }
         let soc = battery_soc.clamp(0.0, 1.0);
         let bat_v = self.compute_battery_voltage(soc, 0.0);
-        let motor_omega = if hover_init && armed && !on_ground {
-            [self.spec.hover_rot_velocity(); 4]
+        let n_rot = self.spec.num_rotors();
+        let mut motor_omega = [0.0; MAX_ROTORS];
+        let init_w = if hover_init && armed && !on_ground {
+            self.spec.hover_rot_velocity()
         } else if armed {
-            [self.spec.idle_rot_velocity; 4]
+            self.spec.idle_rot_velocity
         } else {
-            [0.0; 4]
+            0.0
         };
+        for w in &mut motor_omega[..n_rot] {
+            *w = init_w;
+        }
         self.state = QuadState {
             pos_ned,
             vel_ned,
             quat_frd_to_ned: qn,
             omega_frd: [0.0; 3],
+            num_rotors: n_rot,
             motor_omega,
             acc_ned: [0.0; 3],
             imu_accel_frd: [0.0, 0.0, -GRAVITY],
@@ -197,19 +211,20 @@ impl Quad6DoF {
     }
 
     #[inline]
-    pub fn motor_cmd_to_target_omega(&self, motor_cmd: [f64; 4], armed: bool) -> [f64; 4] {
+    pub fn motor_cmd_to_target_omega(&self, motor_cmd: &[f64], armed: bool) -> [f64; MAX_ROTORS] {
+        let mut out = [0.0; MAX_ROTORS];
         if !armed {
-            return [0.0; 4];
+            return out;
         }
+        let n_rot = self.spec.num_rotors();
         let v_s = self.voltage_scale();
         let wmin = self.spec.idle_rot_velocity;
         let span = self.spec.max_rot_velocity - wmin;
-        [
-            (wmin + motor_cmd[0].clamp(0.0, 1.0) * span) * v_s,
-            (wmin + motor_cmd[1].clamp(0.0, 1.0) * span) * v_s,
-            (wmin + motor_cmd[2].clamp(0.0, 1.0) * span) * v_s,
-            (wmin + motor_cmd[3].clamp(0.0, 1.0) * span) * v_s,
-        ]
+        for i in 0..n_rot {
+            let cmd = motor_cmd.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+            out[i] = (wmin + cmd * span) * v_s;
+        }
+        out
     }
 
     #[inline]
@@ -218,7 +233,7 @@ impl Quad6DoF {
         vel_ned: Vec3,
         quat: Quat,
         omega: Vec3,
-        m_omega: [f64; 4],
+        m_omega: &[f64],
     ) -> (Vec3, Vec3) {
         self.compute_forces_and_torques_frd_wind(vel_ned, [0.0; 3], quat, omega, m_omega)
     }
@@ -230,7 +245,7 @@ impl Quad6DoF {
         wind_ned: Vec3,
         quat: Quat,
         omega: Vec3,
-        m_omega: [f64; 4],
+        m_omega: &[f64],
     ) -> (Vec3, Vec3) {
         let r = quat_to_rotmat(quat);
         let vel_rel_ned = [
@@ -243,6 +258,7 @@ impl Quad6DoF {
         let km = self.spec.moment_constant;
         let kd = self.spec.rotor_drag_coeff;
         let kr = self.spec.rolling_moment_coeff;
+        let n_rot = self.spec.num_rotors();
 
         let mut fx = 0.0_f64;
         let mut fy = 0.0_f64;
@@ -251,7 +267,7 @@ impl Quad6DoF {
         let mut ty = 0.0_f64;
         let mut tz = 0.0_f64;
 
-        for i in 0..4 {
+        for i in 0..n_rot {
             let wi = m_omega[i];
             let w_abs = wi.abs();
             let ti = kf * wi * wi;
@@ -380,15 +396,16 @@ impl Quad6DoF {
         vel: Vec3,
         quat: Quat,
         omega: Vec3,
-        mw: [f64; 4],
-        mw_cmd: [f64; 4],
+        mw: [f64; MAX_ROTORS],
+        mw_cmd: [f64; MAX_ROTORS],
         wind_ned: Vec3,
         armed: bool,
         crashed: bool,
-    ) -> (Vec3, Vec3, Quat, Vec3, [f64; 4]) {
+    ) -> (Vec3, Vec3, Quat, Vec3, [f64; MAX_ROTORS]) {
         let qn = normalize_quat(quat);
         let r = quat_to_rotmat(qn);
-        let (f_frd, t_frd) = self.compute_forces_and_torques_frd_wind(vel, wind_ned, qn, omega, mw);
+        let n_rot = self.spec.num_rotors();
+        let (f_frd, t_frd) = self.compute_forces_and_torques_frd_wind(vel, wind_ned, qn, omega, &mw[..n_rot]);
         let f_ned = mat3_mul_v3(&r, f_frd);
         let (acc_g, alpha_g, _) = self.ground_contact_forces(pos[2], vel, qn, omega, armed, crashed);
         let acc = [
@@ -413,8 +430,8 @@ impl Quad6DoF {
             0.5 * (qw * oz + qx * oy - qy * ox),
         ];
 
-        let mut m_dot = [0.0; 4];
-        for i in 0..4 {
+        let mut m_dot = [0.0; MAX_ROTORS];
+        for i in 0..n_rot {
             let diff = mw_cmd[i] - mw[i];
             let tau = if diff >= 0.0 {
                 self.spec.time_constant_up
@@ -428,13 +445,14 @@ impl Quad6DoF {
     }
 
     #[inline]
-    pub fn step(&mut self, motor_cmd: [f64; 4], dt: f64) -> QuadState {
+    pub fn step(&mut self, motor_cmd: &[f64], dt: f64) -> QuadState {
         self.step_with_wind(motor_cmd, dt, [0.0; 3])
     }
 
     #[inline]
-    pub fn step_with_wind(&mut self, motor_cmd: [f64; 4], dt: f64, wind_ned: Vec3) -> QuadState {
+    pub fn step_with_wind(&mut self, motor_cmd: &[f64], dt: f64, wind_ned: Vec3) -> QuadState {
         let s = self.state;
+        let n_rot = self.spec.num_rotors();
         let m_cmd = self.motor_cmd_to_target_omega(motor_cmd, s.armed);
 
         let (k1p, k1v, k1q, k1w, k1m) = self.derivatives(s.pos_ned, s.vel_ned, s.quat_frd_to_ned, s.omega_frd, s.motor_omega, m_cmd, wind_ned, s.armed, s.crashed);
@@ -443,21 +461,30 @@ impl Quad6DoF {
         let v2 = [s.vel_ned[0] + 0.5 * dt * k1v[0], s.vel_ned[1] + 0.5 * dt * k1v[1], s.vel_ned[2] + 0.5 * dt * k1v[2]];
         let q2 = [s.quat_frd_to_ned[0] + 0.5 * dt * k1q[0], s.quat_frd_to_ned[1] + 0.5 * dt * k1q[1], s.quat_frd_to_ned[2] + 0.5 * dt * k1q[2], s.quat_frd_to_ned[3] + 0.5 * dt * k1q[3]];
         let w2 = [s.omega_frd[0] + 0.5 * dt * k1w[0], s.omega_frd[1] + 0.5 * dt * k1w[1], s.omega_frd[2] + 0.5 * dt * k1w[2]];
-        let m2 = [(s.motor_omega[0] + 0.5 * dt * k1m[0]).max(0.0), (s.motor_omega[1] + 0.5 * dt * k1m[1]).max(0.0), (s.motor_omega[2] + 0.5 * dt * k1m[2]).max(0.0), (s.motor_omega[3] + 0.5 * dt * k1m[3]).max(0.0)];
+        let mut m2 = [0.0; MAX_ROTORS];
+        for i in 0..n_rot {
+            m2[i] = (s.motor_omega[i] + 0.5 * dt * k1m[i]).max(0.0);
+        }
         let (k2p, k2v, k2q, k2w, k2m) = self.derivatives(p2, v2, q2, w2, m2, m_cmd, wind_ned, s.armed, s.crashed);
 
         let p3 = [s.pos_ned[0] + 0.5 * dt * k2p[0], s.pos_ned[1] + 0.5 * dt * k2p[1], s.pos_ned[2] + 0.5 * dt * k2p[2]];
         let v3 = [s.vel_ned[0] + 0.5 * dt * k2v[0], s.vel_ned[1] + 0.5 * dt * k2v[1], s.vel_ned[2] + 0.5 * dt * k2v[2]];
         let q3 = [s.quat_frd_to_ned[0] + 0.5 * dt * k2q[0], s.quat_frd_to_ned[1] + 0.5 * dt * k2q[1], s.quat_frd_to_ned[2] + 0.5 * dt * k2q[2], s.quat_frd_to_ned[3] + 0.5 * dt * k2q[3]];
         let w3 = [s.omega_frd[0] + 0.5 * dt * k2w[0], s.omega_frd[1] + 0.5 * dt * k2w[1], s.omega_frd[2] + 0.5 * dt * k2w[2]];
-        let m3 = [(s.motor_omega[0] + 0.5 * dt * k2m[0]).max(0.0), (s.motor_omega[1] + 0.5 * dt * k2m[1]).max(0.0), (s.motor_omega[2] + 0.5 * dt * k2m[2]).max(0.0), (s.motor_omega[3] + 0.5 * dt * k2m[3]).max(0.0)];
+        let mut m3 = [0.0; MAX_ROTORS];
+        for i in 0..n_rot {
+            m3[i] = (s.motor_omega[i] + 0.5 * dt * k2m[i]).max(0.0);
+        }
         let (k3p, k3v, k3q, k3w, k3m) = self.derivatives(p3, v3, q3, w3, m3, m_cmd, wind_ned, s.armed, s.crashed);
 
         let p4 = [s.pos_ned[0] + dt * k3p[0], s.pos_ned[1] + dt * k3p[1], s.pos_ned[2] + dt * k3p[2]];
         let v4 = [s.vel_ned[0] + dt * k3v[0], s.vel_ned[1] + dt * k3v[1], s.vel_ned[2] + dt * k3v[2]];
         let q4 = [s.quat_frd_to_ned[0] + dt * k3q[0], s.quat_frd_to_ned[1] + dt * k3q[1], s.quat_frd_to_ned[2] + dt * k3q[2], s.quat_frd_to_ned[3] + dt * k3q[3]];
         let w4 = [s.omega_frd[0] + dt * k3w[0], s.omega_frd[1] + dt * k3w[1], s.omega_frd[2] + dt * k3w[2]];
-        let m4 = [(s.motor_omega[0] + dt * k3m[0]).max(0.0), (s.motor_omega[1] + dt * k3m[1]).max(0.0), (s.motor_omega[2] + dt * k3m[2]).max(0.0), (s.motor_omega[3] + dt * k3m[3]).max(0.0)];
+        let mut m4 = [0.0; MAX_ROTORS];
+        for i in 0..n_rot {
+            m4[i] = (s.motor_omega[i] + dt * k3m[i]).max(0.0);
+        }
         let (k4p, k4v, k4q, k4w, k4m) = self.derivatives(p4, v4, q4, w4, m4, m_cmd, wind_ned, s.armed, s.crashed);
 
         let c6 = dt / 6.0;
@@ -483,12 +510,10 @@ impl Quad6DoF {
             s.omega_frd[2] + c6 * (k1w[2] + 2.0 * k2w[2] + 2.0 * k3w[2] + k4w[2]),
         ];
         let max_w = self.spec.max_rot_velocity * 1.15;
-        let mw_new = [
-            (s.motor_omega[0] + c6 * (k1m[0] + 2.0 * k2m[0] + 2.0 * k3m[0] + k4m[0])).clamp(0.0, max_w),
-            (s.motor_omega[1] + c6 * (k1m[1] + 2.0 * k2m[1] + 2.0 * k3m[1] + k4m[1])).clamp(0.0, max_w),
-            (s.motor_omega[2] + c6 * (k1m[2] + 2.0 * k2m[2] + 2.0 * k3m[2] + k4m[2])).clamp(0.0, max_w),
-            (s.motor_omega[3] + c6 * (k1m[3] + 2.0 * k2m[3] + 2.0 * k3m[3] + k4m[3])).clamp(0.0, max_w),
-        ];
+        let mut mw_new = [0.0; MAX_ROTORS];
+        for i in 0..n_rot {
+            mw_new[i] = (s.motor_omega[i] + c6 * (k1m[i] + 2.0 * k2m[i] + 2.0 * k3m[i] + k4m[i])).clamp(0.0, max_w);
+        }
 
         // Safety floor clamp only for extreme high-speed impacts (>8cm below effective clearance)
         let ground_pd = -self.effective_ground_clearance(q_new);
@@ -510,7 +535,11 @@ impl Quad6DoF {
         let mut armed_new = s.armed;
         let mut last_impact = s.last_impact_speed_mps;
         if on_ground && !s.on_ground && s.vel_ned[2] > 0.05 {
-            last_impact = s.vel_ned[2];
+            if crashed_new {
+                last_impact = last_impact.max(s.vel_ned[2]);
+            } else {
+                last_impact = s.vel_ned[2];
+            }
         }
         if self.crash_cfg.enabled && on_ground && !crashed_new {
             let r_new = quat_to_rotmat(q_new);
@@ -541,7 +570,7 @@ impl Quad6DoF {
         let mut soc_new = s.battery_soc;
         let v_bat = if self.spec.battery.enabled && armed_new {
             let hover_t = self.spec.mass * GRAVITY;
-            let cur_t: f64 = mw_new.iter().map(|w| self.spec.motor_constant * w * w).sum();
+            let cur_t: f64 = mw_new[..n_rot].iter().map(|w| self.spec.motor_constant * w * w).sum();
             let current_a = self.spec.battery.hover_current_a * (cur_t.max(0.0) / hover_t.max(1e-6)).powf(1.5);
             let cap_as = self.spec.battery.capacity_mah * 3.6;
             soc_new = (soc_new - (current_a * dt) / cap_as.max(1.0)).max(0.0);
@@ -555,6 +584,7 @@ impl Quad6DoF {
             vel_ned: v_new,
             quat_frd_to_ned: q_new,
             omega_frd: w_new,
+            num_rotors: n_rot,
             motor_omega: mw_new,
             acc_ned,
             imu_accel_frd,

@@ -10,7 +10,7 @@
 
 use rayon::prelude::*;
 
-use crate::airframes::AirframeSpec;
+use crate::airframes::{AirframeSpec, MAX_ROTORS};
 use crate::domain_rand::{DomainRandConfig, SampledDomainParams};
 use crate::frames::{euler_to_quat, normalize_quat, Quat, Vec3, GRAVITY};
 use crate::quad_6dof::{CrashConfig, Quad6DoF, QuadState};
@@ -88,7 +88,7 @@ enum QueuedAction {
     /// Pre-filled after reset until the first caller command exits the delay queue.
     Neutral,
     /// Caller command paired with the ControlMode under which it was submitted.
-    Command { mode: ControlMode, action: [f64; 5] },
+    Command { mode: ControlMode, action: [f64; MAX_ROTORS] },
 }
 
 /// Dynamic-capacity ring-buffer delay line allocated only on `new`/`reset` (zero allocation in step loop).
@@ -145,7 +145,7 @@ pub struct EnvSlot {
     pub sensor_cfg: SensorConfig,
     pub wind_ned: Vec3,
     pub step_count: usize,
-    pub last_motor_cmd: [f64; 4],
+    pub last_motor_cmd: [f64; MAX_ROTORS],
     pub last_meas: SensorMeasurement,
     pub sampled: SampledDomainParams,
     init_pos_ned: Vec3,
@@ -180,7 +180,7 @@ impl EnvSlot {
             sensor_cfg: sampled.sensor_cfg,
             wind_ned: [0.0; 3],
             step_count: 0,
-            last_motor_cmd: [0.0; 4],
+            last_motor_cmd: [0.0; MAX_ROTORS],
             last_meas,
             sampled,
             init_pos_ned,
@@ -193,80 +193,88 @@ impl EnvSlot {
     }
 
     #[inline]
-    fn neutral_command(&self, mode: ControlMode) -> (ControlMode, [f64; 5]) {
+    fn neutral_command(&self, mode: ControlMode) -> (ControlMode, [f64; MAX_ROTORS]) {
+        let mut out = [0.0; MAX_ROTORS];
         if !self.quad.state.armed {
-            return (ControlMode::Motor, [0.0, 0.0, 0.0, 0.0, f64::NAN]);
+            out[4] = f64::NAN;
+            return (ControlMode::Motor, out);
         }
         if self.init_hover {
             match mode {
-                ControlMode::Position => (
-                    ControlMode::Position,
-                    [
-                        self.init_pos_ned[0],
-                        self.init_pos_ned[1],
-                        self.init_pos_ned[2],
-                        self.init_yaw,
-                        f64::NAN,
-                    ],
-                ),
-                ControlMode::Velocity => (ControlMode::Velocity, [0.0, 0.0, 0.0, 0.0, f64::NAN]),
+                ControlMode::Position => {
+                    out[0] = self.init_pos_ned[0];
+                    out[1] = self.init_pos_ned[1];
+                    out[2] = self.init_pos_ned[2];
+                    out[3] = self.init_yaw;
+                    out[4] = f64::NAN;
+                    (ControlMode::Position, out)
+                }
+                ControlMode::Velocity => {
+                    out[4] = f64::NAN;
+                    (ControlMode::Velocity, out)
+                }
                 ControlMode::Attitude => {
                     let thr = self
                         .ctrl
                         .thrust_mapper
                         .specific_thrust_to_px4_thrust(GRAVITY, self.quad.state.battery_voltage);
-                    (
-                        ControlMode::Attitude,
-                        [
-                            thr,
-                            self.init_quat[0],
-                            self.init_quat[1],
-                            self.init_quat[2],
-                            self.init_quat[3],
-                        ],
-                    )
+                    out[0] = thr;
+                    out[1] = self.init_quat[0];
+                    out[2] = self.init_quat[1];
+                    out[3] = self.init_quat[2];
+                    out[4] = self.init_quat[3];
+                    (ControlMode::Attitude, out)
                 }
-                ControlMode::Ctbr => (ControlMode::Ctbr, [GRAVITY, 0.0, 0.0, 0.0, f64::NAN]),
+                ControlMode::Ctbr => {
+                    out[0] = GRAVITY;
+                    out[4] = f64::NAN;
+                    (ControlMode::Ctbr, out)
+                }
                 ControlMode::CtbrNorm => {
                     let thr = self
                         .ctrl
                         .thrust_mapper
                         .specific_thrust_to_px4_thrust(GRAVITY, self.quad.state.battery_voltage);
-                    (ControlMode::CtbrNorm, [thr, 0.0, 0.0, 0.0, f64::NAN])
+                    out[0] = thr;
+                    out[4] = f64::NAN;
+                    (ControlMode::CtbrNorm, out)
                 }
                 ControlMode::Motor => {
                     let u = self
                         .ctrl
                         .thrust_mapper
                         .specific_thrust_to_motor_cmd(GRAVITY, self.quad.state.battery_voltage);
-                    (ControlMode::Motor, [u, u, u, u, f64::NAN])
+                    for v in &mut out[..self.quad.spec.num_rotors()] {
+                        *v = u;
+                    }
+                    (ControlMode::Motor, out)
                 }
             }
         } else {
             match mode {
-                ControlMode::Position => (
-                    ControlMode::Position,
-                    [
-                        self.init_pos_ned[0],
-                        self.init_pos_ned[1],
-                        self.init_pos_ned[2],
-                        self.init_yaw,
-                        f64::NAN,
-                    ],
-                ),
-                ControlMode::Velocity => (ControlMode::Velocity, [0.0, 0.0, 0.0, 0.0, f64::NAN]),
-                ControlMode::Attitude => (
-                    ControlMode::Attitude,
-                    [
-                        0.0,
-                        self.init_quat[0],
-                        self.init_quat[1],
-                        self.init_quat[2],
-                        self.init_quat[3],
-                    ],
-                ),
+                ControlMode::Position => {
+                    out[0] = self.init_pos_ned[0];
+                    out[1] = self.init_pos_ned[1];
+                    out[2] = self.init_pos_ned[2];
+                    out[3] = self.init_yaw;
+                    out[4] = f64::NAN;
+                    (ControlMode::Position, out)
+                }
+                ControlMode::Velocity => {
+                    out[4] = f64::NAN;
+                    (ControlMode::Velocity, out)
+                }
+                ControlMode::Attitude => {
+                    out[0] = 0.0;
+                    out[1] = self.init_quat[0];
+                    out[2] = self.init_quat[1];
+                    out[3] = self.init_quat[2];
+                    out[4] = self.init_quat[3];
+                    (ControlMode::Attitude, out)
+                }
                 ControlMode::Ctbr | ControlMode::CtbrNorm | ControlMode::Motor => {
-                    (mode, [0.0, 0.0, 0.0, 0.0, f64::NAN])
+                    out[4] = f64::NAN;
+                    (mode, out)
                 }
             }
         }
@@ -316,11 +324,13 @@ impl EnvSlot {
         self.init_quat = self.quad.state.quat_frd_to_ned;
         self.init_yaw = yaw0;
         self.init_hover = hover_init && armed && !self.quad.state.on_ground;
-        self.last_motor_cmd = if self.init_hover {
-            [self.quad.spec.hover_motor_cmd(); 4]
-        } else {
-            [0.0; 4]
-        };
+        self.last_motor_cmd = [0.0; MAX_ROTORS];
+        if self.init_hover {
+            let u_hov = self.quad.spec.hover_motor_cmd();
+            for v in &mut self.last_motor_cmd[..self.quad.spec.num_rotors()] {
+                *v = u_hov;
+            }
+        }
         self.last_meas = sample_sensors(&self.quad.state, &self.sensor_cfg, &mut self.rng);
         self.action_q
             .reset(self.sampled.action_delay_steps, QueuedAction::Neutral);
@@ -330,27 +340,34 @@ impl EnvSlot {
     #[inline]
     pub fn step_control(
         &mut self,
-        raw_action: [f64; 5],
+        raw_action: &[f64],
         mode: ControlMode,
         dt_phys: f64,
         substeps: usize,
     ) -> SensorMeasurement {
+        let mut padded = [0.0_f64; MAX_ROTORS];
+        let copy_n = raw_action.len().min(MAX_ROTORS);
+        padded[..copy_n].copy_from_slice(&raw_action[..copy_n]);
+        if copy_n < 5 && mode != ControlMode::Motor {
+            padded[4] = f64::NAN;
+        }
         let queued = self.action_q.push_and_read(QueuedAction::Command {
             mode,
-            action: raw_action,
+            action: padded,
         });
         let (exec_mode, act) = match queued {
             QueuedAction::Neutral => self.neutral_command(mode),
             QueuedAction::Command { mode: m, action: a } => (m, a),
         };
-        let mut u = [0.0; 4];
+        let n_rot = self.quad.spec.num_rotors();
+        let mut u = [0.0; MAX_ROTORS];
         for _ in 0..substeps.max(1) {
             u = if self.quad.state.armed {
-                self.ctrl.compute_motor_commands(&self.quad.state, act, exec_mode, dt_phys)
+                self.ctrl.compute_motor_commands(&self.quad.state, &act, exec_mode, dt_phys)
             } else {
-                [0.0; 4]
+                [0.0; MAX_ROTORS]
             };
-            self.quad.step_with_wind(u, dt_phys, self.wind_ned);
+            self.quad.step_with_wind(&u[..n_rot], dt_phys, self.wind_ned);
         }
         self.last_motor_cmd = u;
         self.step_count += 1;
@@ -417,6 +434,10 @@ impl BatchQuadSim {
 
     pub fn len(&self) -> usize {
         self.envs.len()
+    }
+
+    pub fn num_rotors(&self) -> usize {
+        self.nominal_spec.num_rotors()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -541,7 +562,7 @@ impl BatchQuadSim {
     /// - `out_gt_13`: length `N * 13` (ground-truth `[pos(3), quat(4), vel(3), omega(3)]`)
     /// - `out_obs_13`: length `N * 13` (sensor-measured + delayed `[pos(3), quat(4), vel(3), gyro(3)]`)
     /// - `out_imu_6`: length `N * 6` (sensor-measured `[ax, ay, az, gx, gy, gz]`, clipped if configured)
-    /// - `out_motor_4`: length `N * 4` (`motor_omega`)
+    /// - `out_motor`: length `N * num_rotors` (`motor_omega`)
     /// - `out_flags`: length `N` (bitmask `FLAG_*`)
     #[allow(clippy::too_many_arguments)]
     pub fn step_batch_flat(
@@ -554,10 +575,11 @@ impl BatchQuadSim {
         out_gt_13: &mut [f64],
         out_obs_13: &mut [f64],
         out_imu_6: &mut [f64],
-        out_motor_4: &mut [f64],
+        out_motor: &mut [f64],
         out_flags: &mut [u8],
     ) {
         let n = self.envs.len();
+        let n_rot = self.num_rotors();
         let sub = substeps.max(1);
 
         let step_one = |env: &mut EnvSlot,
@@ -567,13 +589,7 @@ impl BatchQuadSim {
                         imu_s: &mut [f64],
                         mot_s: &mut [f64],
                         flag_s: &mut u8| {
-            let mut act = [0.0_f64; 5];
-            let copy_n = act_slice.len().min(5);
-            act[..copy_n].copy_from_slice(&act_slice[..copy_n]);
-            if copy_n < 5 {
-                act[4] = f64::NAN;
-            }
-            let delayed_meas = env.step_control(act, mode, dt_phys, sub);
+            let delayed_meas = env.step_control(act_slice, mode, dt_phys, sub);
             pack_state_13(&env.quad.state, gt_s);
             pack_meas_13(&delayed_meas, obs_s);
             imu_s[0] = delayed_meas.accel_frd[0];
@@ -582,7 +598,7 @@ impl BatchQuadSim {
             imu_s[3] = delayed_meas.gyro_frd[0];
             imu_s[4] = delayed_meas.gyro_frd[1];
             imu_s[5] = delayed_meas.gyro_frd[2];
-            mot_s.copy_from_slice(&env.quad.state.motor_omega);
+            mot_s.copy_from_slice(&env.quad.state.motor_omega[..n_rot]);
             *flag_s = pack_flags(&env.quad.state, &delayed_meas);
         };
 
@@ -594,7 +610,7 @@ impl BatchQuadSim {
                     &mut out_gt_13[(i * 13)..((i + 1) * 13)],
                     &mut out_obs_13[(i * 13)..((i + 1) * 13)],
                     &mut out_imu_6[(i * 6)..((i + 1) * 6)],
-                    &mut out_motor_4[(i * 4)..((i + 1) * 4)],
+                    &mut out_motor[(i * n_rot)..((i + 1) * n_rot)],
                     &mut out_flags[i],
                 );
             }
@@ -605,7 +621,7 @@ impl BatchQuadSim {
                 .zip(out_gt_13.par_chunks_exact_mut(13))
                 .zip(out_obs_13.par_chunks_exact_mut(13))
                 .zip(out_imu_6.par_chunks_exact_mut(6))
-                .zip(out_motor_4.par_chunks_exact_mut(4))
+                .zip(out_motor.par_chunks_exact_mut(n_rot))
                 .zip(out_flags.par_iter_mut())
                 .for_each(|((((((env, act_s), gt_s), obs_s), imu_s), mot_s), flag_s)| {
                     step_one(env, act_s, gt_s, obs_s, imu_s, mot_s, flag_s);
@@ -618,9 +634,10 @@ impl BatchQuadSim {
         out_gt_13: &mut [f64],
         out_obs_13: &mut [f64],
         out_imu_6: &mut [f64],
-        out_motor_4: &mut [f64],
+        out_motor: &mut [f64],
         out_flags: &mut [u8],
     ) {
+        let n_rot = self.num_rotors();
         for (i, env) in self.envs.iter().enumerate() {
             let delayed_meas = env.current_delayed_meas();
             pack_state_13(&env.quad.state, &mut out_gt_13[(i * 13)..((i + 1) * 13)]);
@@ -632,7 +649,7 @@ impl BatchQuadSim {
             imu_s[3] = delayed_meas.gyro_frd[0];
             imu_s[4] = delayed_meas.gyro_frd[1];
             imu_s[5] = delayed_meas.gyro_frd[2];
-            out_motor_4[(i * 4)..((i + 1) * 4)].copy_from_slice(&env.quad.state.motor_omega);
+            out_motor[(i * n_rot)..((i + 1) * n_rot)].copy_from_slice(&env.quad.state.motor_omega[..n_rot]);
             out_flags[i] = pack_flags(&env.quad.state, &delayed_meas);
         }
     }
@@ -641,14 +658,14 @@ impl BatchQuadSim {
     pub fn step_batch(&mut self, actions: &[[f64; 5]], mode: ControlMode, dt_phys: f64, substeps: usize) {
         let sub = substeps.max(1);
         if self.envs.len() <= 16 {
-            for (env, &act) in self.envs.iter_mut().zip(actions.iter()) {
+            for (env, act) in self.envs.iter_mut().zip(actions.iter()) {
                 env.step_control(act, mode, dt_phys, sub);
             }
         } else {
             self.envs
                 .par_iter_mut()
                 .zip(actions.par_iter())
-                .for_each(|(env, &act)| {
+                .for_each(|(env, act)| {
                     env.step_control(act, mode, dt_phys, sub);
                 });
         }
@@ -683,8 +700,8 @@ mod tests {
         for _ in 0..20 {
             batch.step_batch(&acts, ControlMode::Ctbr, 0.004, 5);
             for _ in 0..5 {
-                let u = single_c.compute_motor_commands(&single_q.state, act_roll, ControlMode::Ctbr, 0.004);
-                single_q.step(u, 0.004);
+                let u = single_c.compute_motor_commands(&single_q.state, &act_roll, ControlMode::Ctbr, 0.004);
+                single_q.step(&u, 0.004);
             }
         }
 
@@ -932,8 +949,8 @@ mod tests {
         // Neither state nor RNG of env 0 may have changed!
         assert_eq!(sim.envs[0].quad.state.pos_ned, pos0_before);
         assert_eq!(sim.envs[0].quad.spec.mass, mass0_before);
-        let m_sim = sim.envs[0].step_control(acts[0], ControlMode::Ctbr, 0.004, 5);
-        let m_ctrl = ctrl_sim.envs[0].step_control(acts[0], ControlMode::Ctbr, 0.004, 5);
+        let m_sim = sim.envs[0].step_control(&acts[0], ControlMode::Ctbr, 0.004, 5);
+        let m_ctrl = ctrl_sim.envs[0].step_control(&acts[0], ControlMode::Ctbr, 0.004, 5);
         assert_eq!(m_sim.accel_frd, m_ctrl.accel_frd);
         assert_eq!(m_sim.gyro_frd, m_ctrl.gyro_frd);
     }

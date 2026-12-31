@@ -31,6 +31,8 @@ pub fn resolve_scene_path(scene: &str) -> Result<PathBuf, String> {
     let p = match scene.trim().to_ascii_lowercase().as_str() {
         "courtyard_pillars" => assets.join("scenes").join("courtyard_pillars.xml"),
         "slalom_tilted_gap" => assets.join("scenes").join("slalom_tilted_gap.xml"),
+        "warehouse_logistics" => assets.join("scenes").join("warehouse_logistics.xml"),
+        "industrial_park" => assets.join("scenes").join("industrial_park.xml"),
         _ => PathBuf::from(scene),
     };
     if p.exists() {
@@ -45,6 +47,9 @@ pub fn resolve_airframe_xml(airframe: &str) -> Result<PathBuf, String> {
     let p = match airframe.trim().to_ascii_lowercase().as_str() {
         "x500" => assets.join("drones").join("x500").join("x500.xml"),
         "iris" => assets.join("drones").join("iris").join("iris.xml"),
+        "px4vision" => assets.join("drones").join("px4vision").join("px4vision.xml"),
+        "typhoon_h480" => assets.join("drones").join("typhoon_h480").join("typhoon_h480.xml"),
+        "qav250" => assets.join("drones").join("qav250").join("qav250.xml"),
         _ => PathBuf::from(airframe),
     };
     if p.exists() {
@@ -149,7 +154,15 @@ pub fn detect_xml_kind(path: &Path) -> Result<XmlKind, String> {
         if child.has_tag_name("body") {
             top_bodies += 1;
             let name = child.attribute("name").unwrap_or("").to_ascii_lowercase();
-            if name == "drone" || name.contains("quad") || name.contains("uav") || name == "x500" || name == "iris" {
+            if name == "drone"
+                || name.contains("quad")
+                || name.contains("uav")
+                || name == "x500"
+                || name == "iris"
+                || name == "px4vision"
+                || name == "typhoon_h480"
+                || name == "qav250"
+            {
                 has_drone_body = true;
             }
         } else if child.has_tag_name("geom") {

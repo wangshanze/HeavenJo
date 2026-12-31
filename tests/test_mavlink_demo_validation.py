@@ -1,6 +1,6 @@
 """Comprehensive closed-loop & adversarial validation for examples/02_mavlink_offboard_demo.py.
 
-Covers 8 negative failure scenarios + 1 positive normal-flight scenario:
+Baseline scenarios, supplemented below by timing, thrust and altitude checks.
   1. Armed but refuses OFFBOARD -> must fail non-zero
   2. Enters OFFBOARD+ARMED but stays stuck on ground (0, 0, 0) -> must fail non-zero
   3. Flies normally but never confirms HOLD -> must fail non-zero
@@ -110,7 +110,7 @@ class MockVehicle:
                     break
                 for msg in self.mav.parse_buffer(data) or []:
                     mt = msg.get_type()
-                    if mt == "PARAM_REQUEST_READ":
+                    if mt == "PARAM_REQUEST_READ" and self.scenario != "missing_param":
                         pv = self.mav.param_value_encode(
                             b"MPC_THR_HOVER", 0.531068, mavlink2.MAV_PARAM_TYPE_REAL32, 1, 0
                         )
@@ -186,8 +186,12 @@ class MockVehicle:
                 z = 0.0
                 if self.offboard_entered_t is not None:
                     dt_off = now - self.offboard_entered_t
-                    if self.scenario in ("nominal_pass", "hold_unconfirmed"):
+                    if self.scenario in ("nominal_pass", "hold_unconfirmed", "missing_param"):
                         z = -min(1.5, dt_off * 2.5)
+                    elif self.scenario == "gross_overshoot":
+                        z = -10.17
+                    elif self.scenario == "hold_overshoot":
+                        z = -1.5 if self.hold_requested_t is None else -10.17
                     elif self.scenario == "stuck_on_ground":
                         z = 0.0
                     elif self.scenario == "single_alt_then_freeze":
@@ -291,6 +295,26 @@ def _run_demo_against_mock(scenario: str, timeout_s: float = 25.0) -> tuple[int,
         mock.stop()
 
 
+@pytest.mark.parametrize("airframe", ["x500", "iris", "px4vision", "typhoon_h480", "qav250"])
+def test_demo_uses_explicit_preset_when_parameter_times_out(airframe):
+    from heavenjo import get_airframe_spec
+
+    port = _free_udp_port()
+    mock = MockVehicle(port, "missing_param")
+    mock.start()
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(DEMO_SCRIPT), "--url", f"udpin:127.0.0.1:{port}", "--airframe", airframe],
+            capture_output=True, text=True, timeout=30,
+        )
+        expected = get_airframe_spec(airframe).hover_thrust_norm
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert f"{expected:.4f} (source: preset({airframe}))" in proc.stdout
+        assert "Confirmed HOLD" in proc.stdout
+    finally:
+        mock.stop()
+
+
 @pytest.mark.parametrize(
     "scenario",
     [
@@ -365,3 +389,25 @@ def test_demo_passes_against_live_rust_virtual_px4() -> None:
         stop_evt.set()
         th.join(timeout=2.0)
         sim.stop()
+
+
+@pytest.mark.parametrize("scenario", ["gross_overshoot", "hold_overshoot"])
+def test_demo_rejects_overshoot(scenario):
+    rc, out, _ = _run_demo_against_mock(scenario)
+    assert rc != 0 and "outside demo limit" in out and "Confirmed HOLD" not in out, out
+
+
+@pytest.mark.parametrize("args", [[], ["--airframe", "unknown"]])
+def test_missing_hover_without_preset_never_arms(args):
+    port = _free_udp_port()
+    mock = MockVehicle(port, "missing_param")
+    mock.start()
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(DEMO_SCRIPT), "--url", f"udpin:127.0.0.1:{port}", *args],
+            capture_output=True, text=True, timeout=10,
+        )
+        assert proc.returncode != 0 and "before arming" in proc.stderr
+        assert not mock.armed and mock.offboard_entered_t is None
+    finally:
+        mock.stop()

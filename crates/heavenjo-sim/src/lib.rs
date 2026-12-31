@@ -240,12 +240,22 @@ mod tests {
 
     #[test]
     fn test_load_all_builtin_scenes_and_airframes() {
-        for scene in ["slalom_tilted_gap", "courtyard_pillars"] {
-            for airframe in ["x500", "iris"] {
+        let scenes = [
+            "slalom_tilted_gap",
+            "courtyard_pillars",
+            "warehouse_logistics",
+            "industrial_park",
+        ];
+        let airframes = ["x500", "iris", "px4vision", "typhoon_h480", "qav250"];
+        for scene in scenes {
+            for airframe in airframes {
                 let mut sim = MujocoSim::load(scene, airframe)
                     .unwrap_or_else(|e| panic!("Failed to load {scene} + {airframe}: {e}"));
                 sim.sync_pose_ned([1.0, 0.0, -1.5], [1.0, 0.0, 0.0, 0.0]);
-                assert!(sim.get_collision(true).is_none(), "Unexpected initial collision in {scene}/{airframe}");
+                assert!(
+                    sim.get_collision(true).is_none(),
+                    "Unexpected initial collision in {scene}/{airframe}"
+                );
             }
         }
         // Verify pole_1 collision detection in Rust FFI
@@ -254,6 +264,17 @@ mod tests {
         let hit = sim.get_collision(true).expect("Expected pole_1 collision hit!");
         assert_eq!(hit.obstacle, "geom_pole_1");
         assert!(hit.normal_ned[0] < -0.9, "Expected outward normal ~[-1,0,0], got {:?}", hit.normal_ned);
+
+        // Verify obstacle collisions in both new scenes (warehouse aisle cargo & industrial silo)
+        let mut wh = MujocoSim::load("warehouse_logistics", "typhoon_h480").unwrap();
+        wh.sync_pose_ned([9.8, -1.20, -0.70], [1.0, 0.0, 0.0, 0.0]);
+        let wh_hit = wh.get_collision(true).expect("Expected warehouse aisle_cargo_1 collision!");
+        assert!(wh_hit.obstacle.starts_with("aisle_"), "Unexpected warehouse hit: {}", wh_hit.obstacle);
+
+        let mut ip = MujocoSim::load("industrial_park", "qav250").unwrap();
+        ip.sync_pose_ned([6.6, 8.4, -3.0], [1.0, 0.0, 0.0, 0.0]);
+        let ip_hit = ip.get_collision(true).expect("Expected industrial silo_1 collision!");
+        assert_eq!(ip_hit.obstacle, "silo_1");
 
         // Verify dedicated WGL Compatibility offscreen RGB + Depth rendering works with zero GL error!
         let rgb = sim
@@ -268,14 +289,14 @@ mod tests {
         let dmax = fdep.iter().copied().fold(0.0_f32, f32::max);
         assert!(dmax - dmin > 0.5, "FPV depth has no range: {dmin}..{dmax}");
 
-        // Verify adaptive XML role auto-detection (SceneOnly vs AirframeOnly)
-        let x500_path = composer::resolve_airframe_xml("x500").unwrap();
-        let iris_path = composer::resolve_airframe_xml("iris").unwrap();
-        let s1_path = composer::resolve_scene_path("slalom_tilted_gap").unwrap();
-        let s2_path = composer::resolve_scene_path("courtyard_pillars").unwrap();
-        assert_eq!(composer::detect_xml_kind(&x500_path).unwrap(), composer::XmlKind::AirframeOnly);
-        assert_eq!(composer::detect_xml_kind(&iris_path).unwrap(), composer::XmlKind::AirframeOnly);
-        assert_eq!(composer::detect_xml_kind(&s1_path).unwrap(), composer::XmlKind::SceneOnly);
-        assert_eq!(composer::detect_xml_kind(&s2_path).unwrap(), composer::XmlKind::SceneOnly);
+        // Verify adaptive XML role auto-detection (SceneOnly vs AirframeOnly) for all 5 airframes & 4 scenes
+        for af in airframes {
+            let p = composer::resolve_airframe_xml(af).unwrap();
+            assert_eq!(composer::detect_xml_kind(&p).unwrap(), composer::XmlKind::AirframeOnly, "Airframe {af}");
+        }
+        for sc in scenes {
+            let p = composer::resolve_scene_path(sc).unwrap();
+            assert_eq!(composer::detect_xml_kind(&p).unwrap(), composer::XmlKind::SceneOnly, "Scene {sc}");
+        }
     }
 }

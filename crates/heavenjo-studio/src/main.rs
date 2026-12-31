@@ -27,7 +27,7 @@ use egui_plot::{uniform_grid_spacer, GridInput, GridMark, Line, Plot, PlotPoints
 use heavenjo_core::frames::{ned_to_mujoco_pos, GRAVITY};
 use heavenjo_core::{
     AirframeSpec, ControlMode, FlightFsm, OwnedWslPx4Process, PX4HilBridge, Quad6DoF, QuadState,
-    SoftPX4Controller, VirtualPX4Server,
+    SoftPX4Controller, VirtualPX4Server, BUILTIN_AIRFRAME_NAMES, MAX_ROTORS,
 };
 use heavenjo_sim::composer::{detect_xml_kind, XmlKind};
 use heavenjo_sim::MujocoSim;
@@ -1091,7 +1091,7 @@ impl HeavenJoApp {
                 let (u, armed, ok) = bridge.exchange_step(&quad_bg.state);
                 if ok {
                     quad_bg.state.armed = armed;
-                    quad_bg.step(u, dt_phys);
+                    quad_bg.step(&u, dt_phys);
                     rt_sim_acc += dt_phys;
                 } else if bridge.rx_count == 0 {
                     // Gently pace boot handshake (~100 Hz) so we never flood TCP buffer while PX4 initializes
@@ -1494,9 +1494,9 @@ impl HeavenJoApp {
                     let (mode, act, armed) = self.last_mav_cmd;
                     self.quad.state.armed = armed;
                     if armed {
-                        self.ctrl.compute_motor_commands(&self.quad.state, act, mode, dt_phys)
+                        self.ctrl.compute_motor_commands(&self.quad.state, &act, mode, dt_phys)
                     } else {
-                        [0.0; 4]
+                        [0.0; MAX_ROTORS]
                     }
                 } else {
                     if self.manual_landing && self.quad.state.on_ground && self.quad.state.vel_ned[2].abs() < 0.15 {
@@ -1505,12 +1505,12 @@ impl HeavenJoApp {
                     }
                     if self.quad.state.armed {
                         let act = self.manual_action_vec();
-                        self.ctrl.compute_motor_commands(&self.quad.state, act, self.control_mode, dt_phys)
+                        self.ctrl.compute_motor_commands(&self.quad.state, &act, self.control_mode, dt_phys)
                     } else {
-                        [0.0; 4]
+                        [0.0; MAX_ROTORS]
                     }
                 };
-                self.quad.step(u, dt_phys);
+                self.quad.step(&u, dt_phys);
                 self.phys_accum -= dt_phys;
                 steps += 1;
             }
@@ -1566,15 +1566,24 @@ impl HeavenJoApp {
 
     fn render_rotors_table(&self, ui: &mut egui::Ui) {
         let max_w = self.spec.max_rot_velocity.max(1.0) as f32;
-        let names = ["M0 FR", "M1 RL", "M2 FL", "M3 RR"];
+        let n_rot = self.spec.num_rotors();
+        let quad_names = ["M0 FR", "M1 RL", "M2 FL", "M3 RR"];
+        let hex_names = ["M0 R ", "M1 L ", "M2 FL", "M3 BR", "M4 FR", "M5 BL"];
         egui::Frame::none().inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 7.0;
             let w_total = ui.available_width().max(200.0);
-            for (idx, name) in names.iter().enumerate() {
+            for idx in 0..n_rot {
+                let label = if n_rot == 4 {
+                    quad_names[idx].to_string()
+                } else if n_rot == 6 {
+                    hex_names[idx].to_string()
+                } else {
+                    format!("M{idx}   ")
+                };
                 let wv = self.quad.state.motor_omega[idx] as f32;
                 let frac = (wv / max_w).clamp(0.0, 1.0);
                 ui.horizontal(|ui| {
-                    ui.add_sized([54.0, 18.0], egui::Label::new(RichText::new(*name).monospace().size(13.0).color(C_MUTED)));
+                    ui.add_sized([54.0, 18.0], egui::Label::new(RichText::new(label).monospace().size(13.0).color(C_MUTED)));
                     let bar_w = (w_total - 134.0).max(50.0);
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 8.0), Sense::hover());
                     ui.painter().rect(rect, Rounding::same(1.5), C_TROUGH, Stroke::new(1.0_f32, C_BORDER));
@@ -2071,10 +2080,10 @@ impl eframe::App for HeavenJoApp {
                     let mut reload = false;
                     let af_label = short_name(&self.airframe);
                     egui::ComboBox::from_id_salt("af_cmb")
-                        .width(84.0)
+                        .width(114.0)
                         .selected_text(RichText::new(af_label).monospace().size(13.0))
                         .show_ui(ui, |ui| {
-                            for af in ["x500", "iris"] {
+                            for af in BUILTIN_AIRFRAME_NAMES {
                                 if ui.selectable_label(self.airframe == af, af).clicked() {
                                     self.airframe = af.to_string();
                                     reload = true;
@@ -2084,10 +2093,15 @@ impl eframe::App for HeavenJoApp {
 
                     let sc_label = short_name(&self.scene);
                     egui::ComboBox::from_id_salt("sc_cmb")
-                        .width(156.0)
+                        .width(168.0)
                         .selected_text(RichText::new(sc_label).monospace().size(13.0))
                         .show_ui(ui, |ui| {
-                            for sc in ["slalom_tilted_gap", "courtyard_pillars"] {
+                            for sc in [
+                                "slalom_tilted_gap",
+                                "courtyard_pillars",
+                                "warehouse_logistics",
+                                "industrial_park",
+                            ] {
                                 if ui.selectable_label(self.scene == sc, sc).clicked() {
                                     self.scene = sc.to_string();
                                     reload = true;
@@ -2879,8 +2893,8 @@ mod tests {
         let mut src_peak_roll = 0.0_f64;
         let act = [spec.hover_thrust_norm(), 12.0_f64.to_radians(), 0.0, 0.0, f64::NAN];
         for i in 0..250 {
-            let u = ctrl.compute_motor_commands(&quad.state, act, ControlMode::Attitude, 0.004);
-            quad.step(u, 0.004);
+            let u = ctrl.compute_motor_commands(&quad.state, &act, ControlMode::Attitude, 0.004);
+            quad.step(&u, 0.004);
             if i % 12 == 0 {
                 let rpy = quad.state.euler_rpy();
                 let r_deg = rpy[0].to_degrees();

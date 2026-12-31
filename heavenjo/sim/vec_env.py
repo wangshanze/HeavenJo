@@ -111,7 +111,7 @@ class HeavenJoVecEnv:
         self._gt = np.empty((self.num_envs, 13), dtype=np.float64)
         self._obs = np.empty((self.num_envs, 13), dtype=np.float64)
         self._imu = np.empty((self.num_envs, 6), dtype=np.float64)
-        self._mot = np.empty((self.num_envs, 4), dtype=np.float64)
+        self._mot = np.empty((self.num_envs, self.spec_cfg.num_rotors), dtype=np.float64)
         self._flg = np.empty((self.num_envs,), dtype=np.uint8)
 
     def reset_all(

@@ -19,7 +19,7 @@ fn wsl_command() -> Command {
     c
 }
 
-use crate::airframes::AirframeSpec;
+use crate::airframes::{AirframeSpec, MAX_ROTORS};
 use crate::frames::normalize_quat;
 use crate::quad_6dof::QuadState;
 use crate::sensors::{sample_sensors, SensorConfig, SimRng};
@@ -275,6 +275,7 @@ pub struct VirtualPX4Server {
     pub offboard_action: [f64; 5],
     pub mpc_thr_hover: f64,
     pub thr_mdl_fac: f64,
+    pub mav_type: u8,
     pub rx_packets: u64,
     pub last_rx: Option<Instant>,
     sock: Option<UdpSocket>,
@@ -303,6 +304,7 @@ impl VirtualPX4Server {
             offboard_action: [1.0, 0.0, -1.5, 0.0, 0.0],
             mpc_thr_hover: AirframeSpec::x500().hover_thrust_norm(),
             thr_mdl_fac: DEFAULT_THR_MDL_FAC,
+            mav_type: 2,
             rx_packets: 0,
             last_rx: None,
             sock: None,
@@ -318,6 +320,7 @@ impl VirtualPX4Server {
     pub fn set_airframe_params(&mut self, spec: &AirframeSpec) {
         self.mpc_thr_hover = spec.hover_thrust_norm();
         self.thr_mdl_fac = spec.thr_mdl_fac;
+        self.mav_type = spec.mav_type();
     }
 
     pub fn is_running(&self) -> bool {
@@ -641,7 +644,7 @@ impl VirtualPX4Server {
             }
             let mut p = [0u8; 9];
             p[0..4].copy_from_slice(&cmode.to_le_bytes());
-            p[4] = 2; // MAV_TYPE_QUADROTOR
+            p[4] = self.mav_type; // MAV_TYPE_QUADROTOR (2) / HEXAROTOR (13) / OCTOROTOR (14)
             p[5] = 12; // MAV_AUTOPILOT_PX4
             p[6] = base_mode;
             p[7] = if self.armed { 4 } else { 3 };
@@ -830,7 +833,7 @@ pub struct PX4HilBridge {
     pub tcp_port: u16,
     pub connected: bool,
     pub peer_label: String,
-    pub last_motor_cmd: [f64; 4],
+    pub last_motor_cmd: [f64; MAX_ROTORS],
     pub last_armed: bool,
     pub rx_count: u64,
     listener: Option<TcpListener>,
@@ -862,7 +865,7 @@ impl PX4HilBridge {
             tcp_port: cfg.tcp_port,
             connected: false,
             peer_label: "Disconnected".to_string(),
-            last_motor_cmd: [0.0; 4],
+            last_motor_cmd: [0.0; MAX_ROTORS],
             last_armed: false,
             rx_count: 0,
             listener: None,
@@ -1000,7 +1003,7 @@ impl PX4HilBridge {
         Ok(s)
     }
 
-    pub fn exchange_step(&mut self, state: &QuadState) -> ([f64; 4], bool, bool) {
+    pub fn exchange_step(&mut self, state: &QuadState) -> ([f64; MAX_ROTORS], bool, bool) {
         if !self.accept_if_pending() {
             return (self.last_motor_cmd, false, false);
         }
@@ -1094,7 +1097,7 @@ impl PX4HilBridge {
                                 if frame.msg_id == MSG_HIL_ACTUATOR_CONTROLS {
                                     // Wire order: time_usec(0..8), flags(8..16), controls[16](16..80), mode(80)
                                     let b = &frame.payload;
-                                    for k in 0..4 {
+                                    for k in 0..MAX_ROTORS {
                                         self.last_motor_cmd[k] = (rd_f32(b, 16 + k * 4) as f64).clamp(0.0, 1.0);
                                     }
                                     self.last_armed = (b[80] & MAV_MODE_FLAG_SAFETY_ARMED) != 0;
@@ -1121,7 +1124,7 @@ impl PX4HilBridge {
         self.stream = None;
         self.rx_count = 0;
         self.last_armed = false;
-        self.last_motor_cmd = [0.0; 4];
+        self.last_motor_cmd = [0.0; MAX_ROTORS];
         self.lockstep_time_us = 0;
         self.last_gps_time_us = 0;
         self.parser = MavlinkParser::default();
@@ -1154,13 +1157,63 @@ impl PX4HilBridge {
 
         let mut rotor_env = String::new();
         for (i, r) in spec.rotors.iter().enumerate() {
+            let func_idx = i + 1;
+            let func_val = 101 + i;
             rotor_env.push_str(&format!(
                 "export PX4_PARAM_CA_ROTOR{i}_PX={:.5}\n\
                  export PX4_PARAM_CA_ROTOR{i}_PY={:.5}\n\
-                 export PX4_PARAM_CA_ROTOR{i}_KM={:.5}\n",
+                 export PX4_PARAM_CA_ROTOR{i}_KM={:.5}\n\
+                 export PX4_PARAM_PWM_MAIN_FUNC{func_idx}={func_val}\n",
                 r.pos_frd[0], r.pos_frd[1], r.ca_km
             ));
         }
+        let g = &spec.gains;
+        let gains_env = format!(
+            "export PX4_PARAM_MAV_TYPE={mav_type}\n\
+             export PX4_PARAM_BAT1_N_CELLS={cells}\n\
+             export PX4_PARAM_MC_ROLL_P={:.4}\n\
+             export PX4_PARAM_MC_PITCH_P={:.4}\n\
+             export PX4_PARAM_MC_YAW_P={:.4}\n\
+             export PX4_PARAM_MC_ROLLRATE_P={:.4}\n\
+             export PX4_PARAM_MC_ROLLRATE_I={:.4}\n\
+             export PX4_PARAM_MC_ROLLRATE_D={:.5}\n\
+             export PX4_PARAM_MC_PITCHRATE_P={:.4}\n\
+             export PX4_PARAM_MC_PITCHRATE_I={:.4}\n\
+             export PX4_PARAM_MC_PITCHRATE_D={:.5}\n\
+             export PX4_PARAM_MC_YAWRATE_P={:.4}\n\
+             export PX4_PARAM_MC_YAWRATE_I={:.4}\n\
+             export PX4_PARAM_MC_ROLLRATE_MAX={:.1}\n\
+             export PX4_PARAM_MC_PITCHRATE_MAX={:.1}\n\
+             export PX4_PARAM_MC_YAWRATE_MAX={:.1}\n\
+             export PX4_PARAM_MPC_XY_VEL_MAX={:.2}\n\
+             export PX4_PARAM_MPC_XY_VEL_P_ACC={:.3}\n\
+             export PX4_PARAM_MPC_XY_VEL_I_ACC={:.3}\n\
+             export PX4_PARAM_MPC_Z_VEL_P_ACC={:.3}\n\
+             export PX4_PARAM_MPC_Z_VEL_I_ACC={:.3}\n\
+             export PX4_PARAM_MPC_THR_MIN={:.3}\n",
+            g.mc_roll_p,
+            g.mc_pitch_p,
+            g.mc_yaw_p,
+            g.mc_rollrate_p,
+            g.mc_rollrate_i,
+            g.mc_rollrate_d,
+            g.mc_pitchrate_p,
+            g.mc_pitchrate_i,
+            g.mc_pitchrate_d,
+            g.mc_yawrate_p,
+            g.mc_yawrate_i,
+            g.mc_rollrate_max_deg,
+            g.mc_pitchrate_max_deg,
+            g.mc_yawrate_max_deg,
+            g.mpc_xy_vel_max,
+            g.mpc_xy_vel_p_acc,
+            g.mpc_xy_vel_i_acc,
+            g.mpc_z_vel_p_acc,
+            g.mpc_z_vel_i_acc,
+            g.mpc_thr_min,
+            mav_type = spec.mav_type(),
+            cells = spec.battery.cells,
+        );
         // Notice: ZERO `pkill`! Launches in its own session/process group via `setsid` and records its exact PID.
         let script = format!(
             "PX4_ROOT=$(cd {dir} 2>/dev/null && pwd)\n\
@@ -1186,11 +1239,12 @@ impl PX4HilBridge {
              export PX4_PARAM_MPC_THR_HOVER={hover_thr:.4}\n\
              export PX4_PARAM_CA_ROTOR_COUNT={n_rot}\n\
              {rotor_env}\
+             {gains_env}\
              export PX4_PARAM_COM_SPOOLUP_TIME=0.4\n\
              export PX4_PARAM_MPC_TKO_RAMP_T=0.3\n\
              exec setsid bash -c 'echo $$ > \"$HEAVENJO_PIDFILE\"; echo \"HEAVENJO_PX4_PID=$$\"; echo \"$HEAVENJO_BANNER (pid=$$)\"; exec \"$PX4_ROOT/build/px4_sitl_default/bin/px4\" -d \"$PX4_ROOT/build/px4_sitl_default/etc\" -s etc/init.d-posix/rcS -i \"$HEAVENJO_INST\" -w \"$HEAVENJO_WORKDIR\"'\n",
             airframe = spec.name,
-            n_rot = spec.rotors.len(),
+            n_rot = spec.num_rotors(),
         );
         let cmd_arg = wsl_run_script_arg(&script);
         match wsl_command()
@@ -1287,7 +1341,7 @@ impl Drop for PX4HilBridge {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::airframes::AirframeSpec;
+    use crate::airframes::{AirframeSpec, MAX_ROTORS};
     use crate::quad_6dof::Quad6DoF;
 
     #[test]
@@ -1422,7 +1476,7 @@ mod tests {
         let spec = AirframeSpec::x500();
         let quad = Quad6DoF::new(spec);
         let mut got = false;
-        let mut u_out = [0.0; 4];
+        let mut u_out = [0.0; MAX_ROTORS];
         let mut armed_out = false;
         for _ in 0..30 {
             let (u, armed, ok) = bridge.exchange_step(&quad.state);
