@@ -28,6 +28,8 @@
 
 ---
 
+[Airframe import and model sources](docs/AIRFRAMES_AND_SCENES.md) | [SoftPX4 and PX4 SITL measurements](docs/PX4_PARITY.md) | [Real2Sim plan](docs/REAL2SIM_PLAN.md)
+
 ## Unified Architecture (`v0.2.0`)
 
 ```text

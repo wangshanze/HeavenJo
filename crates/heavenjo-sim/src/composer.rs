@@ -44,14 +44,8 @@ pub fn resolve_scene_path(scene: &str) -> Result<PathBuf, String> {
 
 pub fn resolve_airframe_xml(airframe: &str) -> Result<PathBuf, String> {
     let assets = find_assets_root();
-    let p = match airframe.trim().to_ascii_lowercase().as_str() {
-        "x500" => assets.join("drones").join("x500").join("x500.xml"),
-        "iris" => assets.join("drones").join("iris").join("iris.xml"),
-        "px4vision" => assets.join("drones").join("px4vision").join("px4vision.xml"),
-        "typhoon_h480" => assets.join("drones").join("typhoon_h480").join("typhoon_h480.xml"),
-        "qav250" => assets.join("drones").join("qav250").join("qav250.xml"),
-        _ => PathBuf::from(airframe),
-    };
+    let p = heavenjo_core::airframes::visual_path(&airframe.trim().to_ascii_lowercase(), &assets)
+        .unwrap_or_else(||PathBuf::from(airframe));
     if p.exists() {
         Ok(fs::canonicalize(&p).unwrap_or(p))
     } else {
@@ -157,11 +151,7 @@ pub fn detect_xml_kind(path: &Path) -> Result<XmlKind, String> {
             if name == "drone"
                 || name.contains("quad")
                 || name.contains("uav")
-                || name == "x500"
-                || name == "iris"
-                || name == "px4vision"
-                || name == "typhoon_h480"
-                || name == "qav250"
+                || heavenjo_core::AirframeSpec::from_name(&name).is_some()
             {
                 has_drone_body = true;
             }

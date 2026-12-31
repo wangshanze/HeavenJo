@@ -100,6 +100,31 @@ class MuJoCoVisualBackend:
         contacts = self.get_collision_contacts(ignore_floor=ignore_floor)
         return len(contacts) > 0, [c["obstacle"] for c in contacts]
 
+    def _distance(self, gid, limit, fromto):
+        m, data, drone = self.mj_model, self.mj_data, self.drone_col_geom_id
+        distance = float(mujoco.mj_geomDistance(m, data, drone, gid, limit, fromto))
+        # At the cylinder axis GJK can return zero for a fully embedded body.
+        if (distance >= 0 and m.geom_type[gid] == mujoco.mjtGeom.mjGEOM_CYLINDER and
+                m.geom_type[drone] in (mujoco.mjtGeom.mjGEOM_SPHERE, mujoco.mjtGeom.mjGEOM_CYLINDER)):
+            axes = data.geom_xmat[gid].reshape(3, 3)
+            x, y, z = axes.T @ (data.geom_xpos[drone] - data.geom_xpos[gid])
+            radius, height = m.geom_size[gid, :2]
+            radial = np.hypot(x, y)
+            side, cap = radius - radial, height - abs(z)
+            if min(side, cap) > 0:
+                normal = np.array([0., 0., np.copysign(1., z)])
+                if side < cap:
+                    normal = np.array([x/radial, y/radial, 0.]) if radial > 1e-12 else np.array([1., 0., 0.])
+                support = m.geom_size[drone, 0]
+                if m.geom_type[drone] == mujoco.mjtGeom.mjGEOM_CYLINDER:
+                    axis = data.geom_xmat[drone].reshape(3, 3)[:, 2]
+                    cosine = abs(axis @ (axes @ normal))
+                    support = support*np.sqrt(max(0., 1.-cosine*cosine)) + m.geom_size[drone, 1]*cosine
+                distance = -min(side, cap) - support
+                fromto[:3] = data.geom_xpos[drone] - (axes @ normal)*support
+                fromto[3:] = fromto[:3] - distance*(axes @ normal)
+        return distance
+
     def get_collision_contacts(self, ignore_floor: bool = True) -> List[Dict[str, object]]:
         """Return exact collision contacts (works for mocap-vs-mocap obstacles & static walls)."""
         if self.drone_col_geom_id < 0:
@@ -110,9 +135,7 @@ class MuJoCoVisualBackend:
             name = mujoco.mj_id2name(self.mj_model, mujoco.mjtObj.mjOBJ_GEOM, gid) or f"geom_{gid}"
             if ignore_floor and name == "floor":
                 continue
-            dist = float(
-                mujoco.mj_geomDistance(self.mj_model, self.mj_data, self.drone_col_geom_id, gid, 0.05, fromto)
-            )
+            dist = self._distance(gid, 0.05, fromto)
             if dist >= 0.0:
                 continue
             # When penetrating (dist < 0), fromto[3:6] - fromto[0:3] points OUTWARD from obstacle -> drone
@@ -147,7 +170,7 @@ class MuJoCoVisualBackend:
             name = mujoco.mj_id2name(self.mj_model, mujoco.mjtObj.mjOBJ_GEOM, gid) or f"geom_{gid}"
             if ignore_floor and name == "floor":
                 continue
-            d = float(mujoco.mj_geomDistance(self.mj_model, self.mj_data, self.drone_col_geom_id, gid, max_dist, fromto))
+            d = self._distance(gid, max_dist, fromto)
             if d < min_d:
                 min_d = d
                 nearest = name

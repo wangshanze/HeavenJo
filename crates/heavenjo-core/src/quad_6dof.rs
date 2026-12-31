@@ -97,17 +97,13 @@ pub struct Quad6DoF {
     pub crash_cfg: CrashConfig,
     pub state: QuadState,
     mass_inv: f64,
-    inertia_inv: Vec3,
+    inertia_inv: [Vec3; 3],
 }
 
 impl Quad6DoF {
     pub fn new(spec: AirframeSpec) -> Self {
         let mass_inv = 1.0 / spec.mass;
-        let inertia_inv = [
-            1.0 / spec.inertia_diag[0],
-            1.0 / spec.inertia_diag[1],
-            1.0 / spec.inertia_diag[2],
-        ];
+        let inertia_inv = spec.inverse_inertia().expect("positive definite inertia");
         let mut q = Self {
             spec,
             crash_cfg: CrashConfig::default(),
@@ -121,11 +117,7 @@ impl Quad6DoF {
 
     pub fn set_spec(&mut self, spec: AirframeSpec) {
         self.mass_inv = 1.0 / spec.mass.max(1e-6);
-        self.inertia_inv = [
-            1.0 / spec.inertia_diag[0].max(1e-9),
-            1.0 / spec.inertia_diag[1].max(1e-9),
-            1.0 / spec.inertia_diag[2].max(1e-9),
-        ];
+        self.inertia_inv = spec.inverse_inertia().expect("positive definite inertia");
         self.spec = spec;
         self.state.num_rotors = self.spec.num_rotors();
     }
@@ -219,10 +211,10 @@ impl Quad6DoF {
         let n_rot = self.spec.num_rotors();
         let v_s = self.voltage_scale();
         let wmin = self.spec.idle_rot_velocity;
-        let span = self.spec.max_rot_velocity - wmin;
+        let span = self.spec.span();
         for i in 0..n_rot {
             let cmd = motor_cmd.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-            out[i] = (wmin + cmd * span) * v_s;
+            out[i] = (wmin + cmd * span).min(self.spec.max_rot_velocity) * v_s;
         }
         out
     }
@@ -274,10 +266,14 @@ impl Quad6DoF {
             let [rx, ry, rz] = self.spec.rotors[i].pos_frd;
             let sp = self.spec.rotors[i].spin_dir;
 
+            // Gazebo Classic gazebo_motor_model.cpp attenuates axial thrust only.
+            let axial = vb[2] + omega[0] * ry - omega[1] * rx;
+            let base_thrust = ti;
+            let ti = if self.spec.classic { ti * (1.0 - axial.abs()/25.0).max(0.0) } else { ti };
             fz -= ti;
             tx -= ry * ti;
             ty += rx * ti;
-            tz += sp * km * ti;
+            tz += sp * km * base_thrust;
 
             if kd > 0.0 || kr > 0.0 {
                 let vrx = vb[0] + (omega[1] * rz - omega[2] * ry);
@@ -293,7 +289,7 @@ impl Quad6DoF {
                     tz += rx * dfy - ry * dfx;
                 }
                 if kr > 0.0 {
-                    let cr = -sp * w_abs * kr;
+                    let cr = -(if self.spec.classic { sp } else { 1.0 }) * w_abs * kr;
                     tx += cr * vrx;
                     ty += cr * vry;
                 }
@@ -414,13 +410,12 @@ impl Quad6DoF {
             f_ned[2] * self.mass_inv + GRAVITY + acc_g[2],
         ];
 
-        let [ix, iy, iz] = self.spec.inertia_diag;
         let [ox, oy, oz] = omega;
-        let alpha = [
-            (t_frd[0] - (oy * iz * oz - oz * iy * oy)) * self.inertia_inv[0] + alpha_g[0],
-            (t_frd[1] - (oz * ix * ox - ox * iz * oz)) * self.inertia_inv[1] + alpha_g[1],
-            (t_frd[2] - (ox * iy * oy - oy * ix * ox)) * self.inertia_inv[2] + alpha_g[2],
-        ];
+        let angular_momentum = mat3_mul_v3(&self.spec.inertia_tensor(), omega);
+        let gyro = v3_cross(omega, angular_momentum);
+        let net = std::array::from_fn(|i| t_frd[i] - gyro[i]);
+        let free = mat3_mul_v3(&self.inertia_inv, net);
+        let alpha: Vec3 = std::array::from_fn(|i| free[i] + alpha_g[i]);
 
         let [qw, qx, qy, qz] = qn;
         let q_dot = [
@@ -652,5 +647,25 @@ impl Quad6DoF {
             s.armed = false;
             s.crashed = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod inertia_tests {
+    use super::*;
+
+    #[test]
+    fn off_diagonal_inertia_couples_free_rotation() {
+        let mut spec = AirframeSpec::typhoon_h480();
+        spec.inertia_diag = [2., 3., 4.];
+        spec.inertia_offdiag = [0., 0.5, 0.];
+        let quad = Quad6DoF::new(spec);
+        // omega = (1,0,0), angular momentum = (2,0,0.5) and
+        // -omega x momentum = (0,0.5,0), with all motors off.
+        let (_, _, _, alpha, _) = quad.derivatives(
+            [0., 0., -2.], [0.; 3], [1., 0., 0., 0.], [1., 0., 0.],
+            [0.; MAX_ROTORS], [0.; MAX_ROTORS], [0.; 3], false, false,
+        );
+        assert_eq!(alpha, [0., 1. / 6., 0.]);
     }
 }

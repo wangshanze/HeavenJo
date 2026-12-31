@@ -43,7 +43,10 @@ from .sim import (
 
 __version__ = "0.2.0"
 
+from .registry import catalog, create_airframe, import_airframe, register
+
 __all__ = [
+    "catalog", "create_airframe", "import_airframe", "register",
     "__version__",
     "rust_core",
     "GRAVITY",

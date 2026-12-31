@@ -43,4 +43,4 @@ packages = ["heavenjo", "heavenjo.core", "heavenjo.sim", "heavenjo.mavlink", "he
 package-dir = {"heavenjo.assets" = "assets"}
 
 [tool.setuptools.package-data]
-"heavenjo.assets" = ["scenes/*.xml", "scenes/textures/*.png", "drones/*/*.xml", "drones/*/meshes/*.stl"]
+"heavenjo.assets" = ["*.json", "scenes/*.xml", "scenes/textures/*.png", "drones/*/*.xml", "drones/*/meshes/*.stl"]

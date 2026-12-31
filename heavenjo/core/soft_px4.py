@@ -85,6 +85,7 @@ class SoftPX4Controller:
             act_list,
             mode_enum.value,
             float(dt),
+            bool(state.on_ground),
         )
         out = np.array(u, dtype=np.float64)
         self.last_debug = ControlDebug(mode=mode_enum, motor_cmd=out.copy())

@@ -43,8 +43,12 @@ fn mode_to_str(mode: ControlMode) -> &'static str {
 }
 
 fn parse_spec_json(spec_json: &str) -> PyResult<AirframeSpec> {
-    serde_json::from_str::<AirframeSpec>(spec_json)
-        .map_err(|e| PyValueError::new_err(format!("Invalid AirframeSpec JSON: {e}")))
+    let spec = serde_json::from_str::<AirframeSpec>(spec_json)
+        .map_err(|e| PyValueError::new_err(format!("Invalid AirframeSpec JSON: {e}")))?;
+    if spec.inverse_inertia().is_none() {
+        return Err(PyValueError::new_err("Inertia tensor must be positive definite"));
+    }
+    Ok(spec)
 }
 
 fn resolve_spec(
@@ -116,8 +120,19 @@ fn cpu_parallel_threads() -> usize {
 }
 
 #[pyfunction]
-fn list_builtin_airframes() -> Vec<&'static str> {
-    AirframeSpec::list_builtin().to_vec()
+fn register_airframe(raw: &str) -> PyResult<()> {
+    parse_spec_json(raw)?.register().map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
+fn airframe_xml_path(name:&str) -> PyResult<String> {
+    heavenjo_core::airframes::visual_path(name,std::path::Path::new(""))
+        .map(|p|p.to_string_lossy().to_string()).ok_or_else(||PyValueError::new_err("Unknown model"))
+}
+
+#[pyfunction]
+fn list_builtin_airframes() -> Vec<String> {
+    AirframeSpec::names()
 }
 
 #[pyfunction]
@@ -468,7 +483,7 @@ impl RustSoftPX4Controller {
     }
 
     #[allow(clippy::too_many_arguments)]
-    #[pyo3(signature = (pos_ned, vel_ned, quat, omega_frd, battery_voltage, action, mode="velocity", dt=0.004))]
+    #[pyo3(signature = (pos_ned, vel_ned, quat, omega_frd, battery_voltage, action, mode="velocity", dt=0.004, on_ground=false))]
     fn compute_motor_commands(
         &mut self,
         pos_ned: [f64; 3],
@@ -479,10 +494,12 @@ impl RustSoftPX4Controller {
         action: Vec<f64>,
         mode: &str,
         dt: f64,
+        on_ground: bool,
     ) -> PyResult<Vec<f64>> {
         let m = parse_mode(mode)?;
         let n_rot = self.ctrl.allocator.num_rotors;
         let st = QuadState {
+            on_ground,
             pos_ned,
             vel_ned,
             quat_frd_to_ned: quat,
@@ -1311,6 +1328,7 @@ impl RustBatchQuadSim {
             let d = PyDict::new_bound(py);
             d.set_item("mass", env.quad.spec.mass)?;
             d.set_item("inertia_diag", env.quad.spec.inertia_diag)?;
+            d.set_item("inertia_offdiag", env.quad.spec.inertia_offdiag)?;
             d.set_item("motor_constant", env.quad.spec.motor_constant)?;
             d.set_item("time_constant_up", env.quad.spec.time_constant_up)?;
             d.set_item("time_constant_down", env.quad.spec.time_constant_down)?;
@@ -1532,6 +1550,8 @@ impl RustSitlSim {
 
 #[pymodule]
 fn heavenjo_rs(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(register_airframe, m)?)?;
+    m.add_function(wrap_pyfunction!(airframe_xml_path, m)?)?;
     m.add("FLAG_ARMED", FLAG_ARMED)?;
     m.add("FLAG_ON_GROUND", FLAG_ON_GROUND)?;
     m.add("FLAG_CRASHED", FLAG_CRASHED)?;

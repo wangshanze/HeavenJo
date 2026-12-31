@@ -1,0 +1,252 @@
+{
+  "px4": "ff5b9484369b714763db9638517c08df0c242237",
+  "gz": "bb0b9cf974acf4f1bcb5f5fcf80b88841562dea9",
+  "classic": "f835e077d06eaf09a57d5152fcfb85244b53b77a",
+  "gain_keys": {
+    "mpc_xy_p": "MPC_XY_P",
+    "mpc_z_p": "MPC_Z_P",
+    "mpc_xy_vel_max": "MPC_XY_VEL_MAX",
+    "mpc_z_vel_max_up": "MPC_Z_VEL_MAX_UP",
+    "mpc_z_vel_max_dn": "MPC_Z_VEL_MAX_DN",
+    "mpc_xy_vel_p_acc": "MPC_XY_VEL_P_ACC",
+    "mpc_xy_vel_i_acc": "MPC_XY_VEL_I_ACC",
+    "mpc_xy_vel_d_acc": "MPC_XY_VEL_D_ACC",
+    "mpc_z_vel_p_acc": "MPC_Z_VEL_P_ACC",
+    "mpc_z_vel_i_acc": "MPC_Z_VEL_I_ACC",
+    "mpc_z_vel_d_acc": "MPC_Z_VEL_D_ACC",
+    "mpc_tiltmax_air_deg": "MPC_TILTMAX_AIR",
+    "mpc_thr_min": "MPC_THR_MIN",
+    "mpc_thr_max": "MPC_THR_MAX",
+    "mc_roll_p": "MC_ROLL_P",
+    "mc_pitch_p": "MC_PITCH_P",
+    "mc_yaw_p": "MC_YAW_P",
+    "mc_yaw_weight": "MC_YAW_WEIGHT",
+    "mc_rollrate_max_deg": "MC_ROLLRATE_MAX",
+    "mc_pitchrate_max_deg": "MC_PITCHRATE_MAX",
+    "mc_yawrate_max_deg": "MC_YAWRATE_MAX",
+    "mc_rollrate_p": "MC_ROLLRATE_P",
+    "mc_rollrate_i": "MC_ROLLRATE_I",
+    "mc_rollrate_d": "MC_ROLLRATE_D",
+    "mc_rr_int_lim": "MC_RR_INT_LIM",
+    "mc_pitchrate_p": "MC_PITCHRATE_P",
+    "mc_pitchrate_i": "MC_PITCHRATE_I",
+    "mc_pitchrate_d": "MC_PITCHRATE_D",
+    "mc_pr_int_lim": "MC_PR_INT_LIM",
+    "mc_yawrate_p": "MC_YAWRATE_P",
+    "mc_yawrate_i": "MC_YAWRATE_I",
+    "mc_yawrate_d": "MC_YAWRATE_D",
+    "mc_yr_int_lim": "MC_YR_INT_LIM",
+    "gyro_cutoff_hz": "IMU_GYRO_CUTOFF",
+    "dgyro_cutoff_hz": "IMU_DGYRO_CUTOFF"
+  },
+  "defaults": {
+    "MPC_XY_P": 0.95,
+    "MPC_Z_P": 1.0,
+    "MPC_XY_VEL_MAX": 12.0,
+    "MPC_Z_VEL_MAX_UP": 3.0,
+    "MPC_Z_VEL_MAX_DN": 1.5,
+    "MPC_XY_VEL_P_ACC": 1.8,
+    "MPC_XY_VEL_I_ACC": 0.4,
+    "MPC_XY_VEL_D_ACC": 0.2,
+    "MPC_Z_VEL_P_ACC": 4.0,
+    "MPC_Z_VEL_I_ACC": 2.0,
+    "MPC_Z_VEL_D_ACC": 0.0,
+    "MPC_TILTMAX_AIR": 45.0,
+    "MPC_THR_MIN": 0.12,
+    "MPC_THR_MAX": 1.0,
+    "MC_ROLL_P": 4.0,
+    "MC_PITCH_P": 4.0,
+    "MC_YAW_P": 2.8,
+    "MC_YAW_WEIGHT": 0.4,
+    "MC_ROLLRATE_MAX": 220.0,
+    "MC_PITCHRATE_MAX": 220.0,
+    "MC_YAWRATE_MAX": 200.0,
+    "MC_ROLLRATE_P": 0.15,
+    "MC_ROLLRATE_I": 0.2,
+    "MC_ROLLRATE_D": 0.003,
+    "MC_RR_INT_LIM": 0.3,
+    "MC_PITCHRATE_P": 0.15,
+    "MC_PITCHRATE_I": 0.2,
+    "MC_PITCHRATE_D": 0.003,
+    "MC_PR_INT_LIM": 0.3,
+    "MC_YAWRATE_P": 0.2,
+    "MC_YAWRATE_I": 0.1,
+    "MC_YAWRATE_D": 0.0,
+    "MC_YR_INT_LIM": 0.3,
+    "IMU_GYRO_CUTOFF": 40.0,
+    "IMU_DGYRO_CUTOFF": 20.0,
+    "MPC_THR_HOVER": 0.5,
+    "THR_MDL_FAC": 0.0,
+    "COM_SPOOLUP_TIME": 1.0,
+    "MPC_TKO_RAMP_T": 3.0
+  },
+  "models": {
+    "x500": {
+      "source_files": [
+        "ROMFS/px4fmu_common/init.d-posix/airframes/4001_gz_x500",
+        "Tools/simulation/gz/models/x500/model.sdf",
+        "Tools/simulation/gz/models/x500_base/model.sdf"
+      ],
+      "collision_radius": 0.34,
+      "landing_gear_height": 0.08,
+      "battery": {
+        "enabled": false,
+        "cells": 4,
+        "full_voltage": 16.8,
+        "nominal_voltage": 14.8,
+        "empty_voltage": 14.0,
+        "capacity_mah": 4300.0,
+        "internal_resistance_ohm": 0.025,
+        "hover_current_a": 20.0
+      },
+      "visual": "drones/x500/x500.xml",
+      "provider": "gz"
+    },
+    "iris": {
+      "source_files": [
+        "ROMFS/px4fmu_common/init.d-posix/airframes/10015_gazebo-classic_iris",
+        "Tools/simulation/gazebo-classic/sitl_gazebo-classic/models/iris/iris.sdf.jinja",
+        "Tools/simulation/gazebo-classic/sitl_gazebo-classic/models/gps/gps.sdf"
+      ],
+      "collision_radius": 0.31,
+      "landing_gear_height": 0.12,
+      "battery": {
+        "enabled": false,
+        "cells": 3,
+        "full_voltage": 12.6,
+        "nominal_voltage": 11.1,
+        "empty_voltage": 10.5,
+        "capacity_mah": 3500.0,
+        "internal_resistance_ohm": 0.02,
+        "hover_current_a": 15.0
+      },
+      "visual": "drones/iris/iris.xml",
+      "provider": "classic"
+    },
+    "px4vision": {
+      "source_files": [
+        "ROMFS/px4fmu_common/init.d-posix/airframes/4006_gz_px4vision",
+        "Tools/simulation/gz/models/px4vision/model.sdf"
+      ],
+      "collision_radius": 0.24,
+      "landing_gear_height": 0.11,
+      "battery": {
+        "enabled": false,
+        "cells": 4,
+        "full_voltage": 16.8,
+        "nominal_voltage": 14.8,
+        "empty_voltage": 14.0,
+        "capacity_mah": 3300.0,
+        "internal_resistance_ohm": 0.022,
+        "hover_current_a": 16.0
+      },
+      "visual": "drones/px4vision/px4vision.xml",
+      "provider": "gz"
+    },
+    "typhoon_h480": {
+      "source_files": [
+        "ROMFS/px4fmu_common/init.d-posix/airframes/6011_gazebo-classic_typhoon_h480",
+        "Tools/simulation/gazebo-classic/sitl_gazebo-classic/models/typhoon_h480/typhoon_h480.sdf.jinja",
+        "Tools/simulation/gazebo-classic/sitl_gazebo-classic/models/gps/gps.sdf",
+        "Tools/simulation/gazebo-classic/sitl_gazebo-classic/models/sonar/model.sdf"
+      ],
+      "collision_radius": 0.38,
+      "landing_gear_height": 0.21,
+      "battery": {
+        "enabled": false,
+        "cells": 4,
+        "full_voltage": 16.8,
+        "nominal_voltage": 14.8,
+        "empty_voltage": 14.0,
+        "capacity_mah": 5400.0,
+        "internal_resistance_ohm": 0.02,
+        "hover_current_a": 24.0
+      },
+      "visual": "drones/typhoon_h480/typhoon_h480.xml",
+      "provider": "classic"
+    },
+    "qav250": {
+      "source_files": [
+        "ROMFS/px4fmu_common/init.d/airframes/4052_holybro_qav250"
+      ],
+      "collision_radius": 0.19,
+      "landing_gear_height": 0.055,
+      "battery": {
+        "enabled": false,
+        "cells": 4,
+        "full_voltage": 16.8,
+        "nominal_voltage": 14.8,
+        "empty_voltage": 14.0,
+        "capacity_mah": 1500.0,
+        "internal_resistance_ohm": 0.018,
+        "hover_current_a": 11.0
+      },
+      "visual": "drones/qav250/qav250.xml",
+      "provider": "hardware",
+      "estimates": {
+        "mass": 0.56,
+        "inertia_diag": [
+          0.0029,
+          0.0033,
+          0.0056
+        ],
+        "motor_constant": 1.95e-06,
+        "moment_constant": 0.014,
+        "max_rot_velocity": 2000.0,
+        "idle_rot_velocity": 150.0,
+        "time_constant_up": 0.009,
+        "time_constant_down": 0.018,
+        "rotor_drag_coeff": 3.5e-05,
+        "rolling_moment_coeff": 1e-06,
+        "linear_drag_coeff": [
+          0.025,
+          0.025,
+          0.04
+        ],
+        "quad_drag_coeff": [
+          0.01,
+          0.01,
+          0.02
+        ],
+        "rotors": [
+          {
+            "pos_frd": [
+              0.0884,
+              0.0884,
+              -0.025
+            ],
+            "spin_dir": 1.0,
+            "ca_km": 0.05
+          },
+          {
+            "pos_frd": [
+              -0.0884,
+              -0.0884,
+              -0.025
+            ],
+            "spin_dir": 1.0,
+            "ca_km": 0.05
+          },
+          {
+            "pos_frd": [
+              0.0884,
+              -0.0884,
+              -0.025
+            ],
+            "spin_dir": -1.0,
+            "ca_km": -0.05
+          },
+          {
+            "pos_frd": [
+              -0.0884,
+              0.0884,
+              -0.025
+            ],
+            "spin_dir": -1.0,
+            "ca_km": -0.05
+          }
+        ]
+      }
+    }
+  }
+}

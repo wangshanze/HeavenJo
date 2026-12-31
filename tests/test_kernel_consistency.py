@@ -201,8 +201,8 @@ def test_strict_no_silent_fallback_when_rust_core_missing() -> None:
 
 def test_ctbr_three_layer_and_custom_airframe_hover_calibration() -> None:
     expected = {
-        "x500": (769.4326, 0.728744, 0.531068),
-        "iris": (802.7459, 0.702746, 0.493852),
+        "x500": (769.4326, 0.728744, 0.728744),
+        "iris": (806.6586, 0.706659, 0.706659),
     }
     for name, (w_exp, u_exp, t_exp) in expected.items():
         spec = get_airframe_spec(name)

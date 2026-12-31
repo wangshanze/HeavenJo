@@ -122,6 +122,7 @@ impl DomainRandConfig {
         plant.mass *= mass_scale;
         for j in 0..3 {
             plant.inertia_diag[j] *= inertia_scale;
+            plant.inertia_offdiag[j] *= inertia_scale;
             plant.linear_drag_coeff[j] *= drag_scale;
             plant.quad_drag_coeff[j] *= drag_scale;
         }

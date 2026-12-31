@@ -3,13 +3,14 @@
 100% standard MAVLink v2 via `pymavlink` — identical code works unchanged against:
   1. HeavenJo Studio (MAV mode, Virtual PX4 UDP :14540)
   2. WSL2 / Linux PX4 SITL (UDP :14540)
-  3. Real PX4 Flight Controller (e.g. `--url /dev/ttyTHS1` or `COM3`)
+
+This demonstration and its recovery thresholds are validated in simulation only.
 
 Hover thrust for CTBR is automatically queried from the flight controller via standard
-MAVLink `PARAM_REQUEST_READ("MPC_THR_HOVER")` (supporting all five simulated presets and custom airframes),
-or can be explicitly overridden via `--hover-thrust <float>` or `--airframe <model>`.
+MAVLink `PARAM_REQUEST_READ("MPC_THR_HOVER")` (supporting registered simulation profiles),
+and can be cross-checked via `--hover-thrust <float>` or `--airframe <model>`.
 
-Strict closed-loop verification (zero false-positive passes):
+Closed-loop verification:
   - Filters ALL telemetry strictly by target `(srcSystem, srcComponent)` so stray systems cannot interfere.
   - Tracks fresh HEARTBEAT and position telemetry timestamps + monotonic sequence counters.
   - Verifies BOTH `ARMED` and `OFFBOARD` mode via fresh HEARTBEAT continuously across takeoff and flight.
@@ -25,14 +26,17 @@ Install dependency:
 Usage:
     python examples/02_mavlink_offboard_demo.py --url udpin:0.0.0.0:14540
     python examples/02_mavlink_offboard_demo.py --url udpin:0.0.0.0:14540 --airframe iris
-    python examples/02_mavlink_offboard_demo.py --url udpin:0.0.0.0:14540 --hover-thrust 0.4939
+    python examples/02_mavlink_offboard_demo.py --url udpin:0.0.0.0:14540 --airframe iris --hover-thrust 0.706659
 """
 
 from __future__ import annotations
 
 import argparse
+import json
+from pathlib import Path
 import math
 import os
+import struct
 import time
 from typing import List, Optional, Tuple
 
@@ -61,13 +65,25 @@ HB_FRESH_TIMEOUT_S       = 1.50
 # every preset to the Rust thrust mapper, including non-quadratic motors.
 DEMO_CEILING_M = 2.5  # local NED altitude for this 1.5 m demonstration
 
-AIRFRAME_FALLBACK_HOVER = {
-    "x500": 0.531068,
-    "iris": 0.493852,
-    "px4vision": 0.528306,
-    "typhoon_h480": 0.192230,
-    "qav250": 0.302358,
-}
+def simulation_profiles():
+    root = Path(__file__).resolve().parents[1] / "assets" / "airframes.json"
+    models = {k: v["spec"] for k, v in json.loads(root.read_text("utf8")).items()} if root.exists() else {}
+    local = Path(os.environ.get("HEAVENJO_REGISTRY", Path.home() / ".heavenjo" / "airframes"))
+    for path in local.glob("*/profile.json"):
+        if path.parent.name not in models and not path.parent.name.startswith("."):
+            models[path.parent.name] = json.loads(path.read_text("utf8"))
+    return models
+
+
+def equilibrium(spec):
+    speed = math.sqrt(9.80665 * spec["mass"] / (len(spec["rotors"]) * spec["motor_constant"]))
+    idle = spec["idle_rot_velocity"]
+    u = (speed - idle) / (spec.get("input_scaling") or (spec["max_rot_velocity"] - idle))
+    return u * (1 + spec["thr_mdl_fac"] * (u - 1))
+
+
+PROFILES = simulation_profiles()
+AIRFRAME_FALLBACK_HOVER = {k: equilibrium(v) for k, v in PROFILES.items()}
 
 
 def decode_px4_mode(custom_mode: int) -> Tuple[int, int]:
@@ -111,7 +127,7 @@ def request_hold_mode(conn) -> None:
 
 def abort_safely(conn, state: dict, reason: str) -> None:
     """Safely abort mission: command HOLD if still armed, close link, and exit non-zero."""
-    if state.get("armed", False):
+    if state.get("armed", False) and state.get("main_mode") == PX4_MAIN_OFFBOARD:
         try:
             request_hold_mode(conn)
             time.sleep(0.05)
@@ -145,10 +161,63 @@ def _is_strictly_newer_u64(ts: int, prev: Optional[int]) -> bool:
     return ts > prev
 
 
-def check_altitude(conn, state: dict, altitude: float) -> None:
-    # Check every fresh sample, including transient peaks within one receive batch.
-    if not math.isfinite(altitude) or altitude > DEMO_CEILING_M:
-        abort_safely(conn, state, f"Altitude {altitude:.2f} m outside demo limit {DEMO_CEILING_M:.2f} m.")
+def check_altitude(conn, state, altitude, vz):
+    if not all(math.isfinite(v) for v in (*state["pos"], vz)):
+        abort_safely(conn, state, "Invalid vertical telemetry.")
+    if state.get("recovering"):
+        return
+    imminent = state.get("ctbr") and (abs(vz) > (.65 if state.get("exiting") else .32) or abs(altitude - 1.5) > .42)
+    if altitude <= DEMO_CEILING_M and not imminent:
+        return
+    reason = f"Altitude {altitude:.2f} m or vz {vz:.2f} m/s outside demo limit."
+    # Reacquire position control while OFFBOARD is still available. Never
+    # re-arm or fight a pilot mode change. Require fresh samples before HOLD.
+    if state["armed"] and state["main_mode"] == PX4_MAIN_OFFBOARD:
+        state["recovering"] = True
+        t0 = time.monotonic()
+        x, y, _ = state["pos"]
+        stable = None
+        print(f"[pymavlink] Recovering: {reason}", flush=True)
+        last_seq = state["pos_seq"]
+        samples = 0
+        while time.monotonic() - t0 < 9:
+            drain_state(conn, state)
+            now = time.monotonic()
+            if (not state["armed"] or state["main_mode"] != PX4_MAIN_OFFBOARD or
+                    now - state["last_hb_t"] > HB_FRESH_TIMEOUT_S or
+                    now - state["last_pos_t"] > POS_FRESH_TIMEOUT_S):
+                break
+            # PX4 can latch the last rates/thrust while switching control layers.
+            # Replace it immediately, then maintain a fixed position setpoint.
+            if state.get("ctbr") and now - t0 < .1:
+                brake = state["trim"] * max(.55, min(1.2, 1. + .21 * state["vz"]))
+                conn.mav.set_attitude_target_send(
+                    int((now - t0)*1000), state["target_sys"], state["target_comp"],
+                    ATT_MASK_CTBR, [1., 0., 0., 0.], 0., 0., 0., min(.9, brake))
+            else:
+                send_pos(conn, t0, x, y, -1.5)
+            if last_seq == state["pos_seq"]:
+                time.sleep(.01)
+                continue
+            last_seq = state["pos_seq"]
+            if abs(state["pos"][2] + 1.5) < .1 and abs(state["vz"]) < .12:
+                stable = stable or now
+                samples += 1
+                if now - stable > .6 and samples >= 5:
+                    print("[pymavlink] Recovery stabilized", flush=True)
+                    break
+            else:
+                stable = None
+                samples = 0
+            time.sleep(.01)
+    abort_safely(conn, state, reason)
+
+
+def ground_heartbeat(conn):
+    now = time.monotonic()
+    if now - getattr(conn, "_demo_last_hb", 0) >= .5:
+        conn.mav.heartbeat_send(mavlink2.MAV_TYPE_GCS, mavlink2.MAV_AUTOPILOT_INVALID, 0, 0, 4)
+        conn._demo_last_hb = now
 
 
 def drain_state(conn, state: dict) -> List[Tuple[str, float, float, float]]:
@@ -157,6 +226,7 @@ def drain_state(conn, state: dict) -> List[Tuple[str, float, float, float]]:
     Returns distinct `(stream, alt_m, recv_t, veh_t_s)` samples where `veh_t_s` is the
     unwrapped monotonic vehicle measurement timestamp in seconds for that stream.
     """
+    ground_heartbeat(conn)
     # Bound per-tick drain count: PX4 SITL Onboard streams >500 msgs/s, so an unbounded
     # `while True` loop would starve the control loop and never send ARM/setpoints!
     now = time.monotonic()
@@ -189,10 +259,11 @@ def drain_state(conn, state: dict) -> List[Tuple[str, float, float, float]]:
             state["last_lpn_boot_ms"] = boot_ms
             veh_t_s = state["lpn_unwrapped_ms"] * 1e-3
             pos = (float(msg.x), float(msg.y), float(msg.z))
-            check_altitude(conn, state, -pos[2])
             state["pos"] = pos
             state["pos_seq"] += 1
             state["last_pos_t"] = now
+            state["vz"] = float(msg.vz)
+            check_altitude(conn, state, -pos[2], state["vz"])
             new_samples.append(("LPN", -pos[2], now, veh_t_s))
         elif mtype == "ODOMETRY":
             if not _matches_target(msg, target_sys, target_comp, check_comp=True):
@@ -203,10 +274,11 @@ def drain_state(conn, state: dict) -> List[Tuple[str, float, float, float]]:
             state["last_odom_usec"] = t_usec
             veh_t_s = t_usec * 1e-6
             pos = (float(msg.x), float(msg.y), float(msg.z))
-            check_altitude(conn, state, -pos[2])
             state["pos"] = pos
             state["pos_seq"] += 1
             state["last_pos_t"] = now
+            state["vz"] = float(msg.vz)
+            check_altitude(conn, state, -pos[2], state["vz"])
             new_samples.append(("ODOM", -pos[2], now, veh_t_s))
         elif mtype == "STATUSTEXT":
             if _matches_target(msg, target_sys, target_comp, check_comp=True):
@@ -241,6 +313,7 @@ def query_px4_param(conn, target_sys: int, target_comp: int, name: str, timeout_
     while time.monotonic() < deadline:
         if time.monotonic() - last_tx >= 0.4:
             last_tx = time.monotonic()
+            ground_heartbeat(conn)
             conn.mav.param_request_read_send(
                 target_sys, target_comp, name.encode("ascii"), -1
             )
@@ -252,6 +325,8 @@ def query_px4_param(conn, target_sys: int, target_comp: int, name: str, timeout_
                 raw = msg.param_id
                 pid = raw.split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip() if isinstance(raw, bytes) else str(raw).rstrip("\x00").strip()
                 if pid == name:
+                    if msg.param_type == mavlink2.MAV_PARAM_TYPE_INT32:
+                        return struct.unpack("<i", struct.pack("<f", msg.param_value))[0]
                     return float(msg.param_value)
         time.sleep(0.02)
     return None
@@ -260,9 +335,9 @@ def query_px4_param(conn, target_sys: int, target_comp: int, name: str, timeout_
 def main() -> None:
     parser = argparse.ArgumentParser(description="HeavenJo pure-pymavlink offboard demo")
     parser.add_argument("--url", default="udpin:0.0.0.0:14540", help="MAVLink endpoint (UDP or serial)")
-    parser.add_argument("--airframe", help="Simulation fallback if MPC_THR_HOVER is unavailable: " +
+    parser.add_argument("--airframe", help="Simulation profile for equilibrium and startup checks: " +
                         ", ".join(AIRFRAME_FALLBACK_HOVER))
-    parser.add_argument("--hover-thrust", type=float, default=None, help="Explicit normalized CTBR hover thrust override [0.1..0.9]")
+    parser.add_argument("--hover-thrust", type=float, default=None, help="Cross-check calibrated normalized CTBR thrust [0.1..0.9]")
     parser.add_argument("--target-system", type=int, default=0, help="Expected MAVLink target system ID (0 = auto from first vehicle heartbeat)")
     args = parser.parse_args()
 
@@ -292,30 +367,58 @@ def main() -> None:
     target_comp = int(conn.target_component)
     print(f"[pymavlink] Connected to sys={target_sys} comp={target_comp}", flush=True)
 
-    # Resolve calibrated normalized hover thrust for CTBR
+    ground_heartbeat(conn)
+    # A PX4 startup hover estimate can differ substantially from the plant trim.
+    model = (args.airframe or "").strip().lower()
+    preset = AIRFRAME_FALLBACK_HOVER.get(model)
+    queried = query_px4_param(conn, target_sys, target_comp, "MPC_THR_HOVER", timeout_s=1.5)
+    def reject(reason):
+        conn.close()
+        raise SystemExit(reason + " Aborting before arming.")
+
+    if model and preset is None:
+        reject("Unknown simulation profile.")
+    if not model and queried is not None:
+        matches = [name for name, trim in AIRFRAME_FALLBACK_HOVER.items()
+                   if abs(queried - trim) < .001 and len(PROFILES[name]["rotors"]) ==
+                   {2: 4, 13: 6, 14: 8}.get(hb.type)]
+        if len(matches) != 1:
+            startup = query_px4_param(conn, target_sys, target_comp, "SYS_AUTOSTART", timeout_s=.8)
+            matches = [k for k, v in PROFILES.items() if startup is not None and math.isfinite(startup)
+                       and v["px4_airframe_id"].split("_")[0] == str(int(startup))]
+        if len(matches) != 1:
+            reject("Cannot identify a unique simulation profile. Specify --airframe.")
+        model = matches[0]
+        preset = AIRFRAME_FALLBACK_HOVER[model]
+    if queried is not None and not 0.1 <= queried <= 0.9:
+        reject("Invalid MPC_THR_HOVER.")
+    if preset is not None:
+        expected = PROFILES[model].get("firmware_hover") or preset
+        if queried is not None and abs(queried - preset) > .001:
+            # A firmware initial estimate is safe to recognize only with the matching startup ID.
+            startup = query_px4_param(conn, target_sys, target_comp, "SYS_AUTOSTART", timeout_s=.8)
+            if startup is None or not math.isfinite(startup) or str(int(startup)) != PROFILES[model]["px4_airframe_id"].split("_")[0]:
+                reject("Unverified PX4 startup ID.")
+        if queried is not None and min(abs(queried - preset), abs(queried - expected)) > .001:
+            reject("MPC_THR_HOVER disagrees with profile.")
+        if {2: 4, 13: 6, 14: 8}.get(hb.type) != len(PROFILES[model]["rotors"]):
+            reject("Vehicle rotor type disagrees with profile.")
+    hover_thrust = preset if preset is not None else queried
+    if hover_thrust is None or not 0.1 <= hover_thrust <= 0.9:
+        reject("No usable MPC_THR_HOVER or known --airframe.")
+    hover_src = f"preset({model})" if preset is not None else "MAVLink MPC_THR_HOVER"
     if args.hover_thrust is not None:
-        if not 0.1 <= args.hover_thrust <= 0.9:
-            conn.close()
-            raise SystemExit("Invalid --hover-thrust, expected a value in [0.1, 0.9].")
+        if not 0.1 <= args.hover_thrust <= 0.9 or abs(args.hover_thrust - hover_thrust) > .005:
+            reject("Explicit thrust disagrees with calibrated hover.")
         hover_thrust = args.hover_thrust
         hover_src = "CLI --hover-thrust"
-    else:
-        queried = query_px4_param(conn, target_sys, target_comp, "MPC_THR_HOVER", timeout_s=1.5)
-        if queried is not None and 0.1 < queried < 0.9:
-            hover_thrust = queried
-            hover_src = "MAVLink MPC_THR_HOVER"
-        else:
-            model = (args.airframe or "").strip().lower()
-            if model not in AIRFRAME_FALLBACK_HOVER:
-                conn.close()
-                raise SystemExit("No usable MPC_THR_HOVER or known --airframe. Aborting before arming.")
-            hover_thrust = AIRFRAME_FALLBACK_HOVER[model]
-            hover_src = f"preset({model})"
+
     print(f"[pymavlink] Calibrated CTBR hover thrust = {hover_thrust:.4f} (source: {hover_src})", flush=True)
 
     t0 = time.monotonic()
     m_init, s_init = decode_px4_mode(hb.custom_mode)
     state = {
+        "trim": hover_thrust,
         "target_sys": target_sys,
         "target_comp": target_comp,
         "armed": bool(int(hb.base_mode) & MAV_MODE_FLAG_SAFETY_ARMED),
@@ -377,7 +480,7 @@ def main() -> None:
     # 2. Climb to 1.5m and verify continuous fresh distinct altitude samples >= 1.25m spanning
     #    >= 0.8s in BOTH receiver time AND vehicle measurement time (per stream, no cross-clock mixing)!
     print("[pymavlink] ARMED in OFFBOARD! Climbing to 1.5m ...", flush=True)
-    climb_deadline = time.monotonic() + 8.0
+    climb_deadline = time.monotonic() + 10.0
     stream_win: dict[str, dict[str, float | int]] = {}
     climb_ok = False
     pos_seq_at_climb_start = state["pos_seq"]
@@ -468,7 +571,7 @@ def main() -> None:
         abort_safely(
             conn,
             state,
-            f"Did not achieve continuous stable >= {CLIMB_TARGET_ALT_M:.2f}m takeoff altitude within 8s "
+            f"Did not achieve continuous stable >= {CLIMB_TARGET_ALT_M:.2f}m takeoff altitude within 10s "
             f"(alt={-state['pos'][2]:.2f}m, new_pos_updates={state['pos_seq'] - pos_seq_at_climb_start}, "
             f"stable_samples={max_samples}, vehicle_span={max_veh_span:.3f}s).",
         )
@@ -490,14 +593,34 @@ def main() -> None:
         verify_active_flight(conn, state, "VELOCITY")
         time.sleep(0.025)
 
+    # Settle vertical motion before handing altitude control to rate setpoints.
+    deadline = time.monotonic() + 4.
+    while abs(state["vz"]) > .15 or abs(state["pos"][2] + 1.5) > .22:
+        if time.monotonic() > deadline:
+            abort_safely(conn, state, "Vertical motion did not settle before CTBR.")
+        send_pos(conn, t0, state["pos"][0], state["pos"][1], -1.5)
+        drain_state(conn, state)
+        verify_active_flight(conn, state, "CTBR handoff")
+        time.sleep(.02)
+
     # 5. Brief CTBR using auto-calibrated hover thrust + gentle roll rate
     print(f"[pymavlink] Testing CTBR (thrust={hover_thrust:.4f}, roll_rate=+0.15 rad/s) ...", flush=True)
+    state["ctbr"] = True
     for _ in range(25):
         send_ctbr(conn, t0, hover_thrust, 0.15, 0.0, 0.0)
         drain_state(conn, state)
         verify_active_flight(conn, state, "CTBR")
         time.sleep(0.025)
 
+    state["exiting"] = True
+    # Observe delayed telemetry after leaving body-rate control.
+    x, y, _ = state["pos"]
+    for _ in range(20):
+        send_pos(conn, t0, x, y, -1.5)
+        drain_state(conn, state)
+        verify_active_flight(conn, state, "CTBR exit")
+        time.sleep(.02)
+    state["ctbr"] = False
     # 6. Switch to HOLD mode and wait for a NEW HEARTBEAT received strictly AFTER the request
     hb_seq_before_hold = state["hb_seq"]
     pos_seq_before_hold = state["pos_seq"]

@@ -34,7 +34,7 @@ HeavenJo follows a **Single-Kernel, Dual-Frontend** architecture:
 ```
 
 ### Strict Architectural Invariants / 架构硬约束
-1. **Single Authoritative Physics Kernel**: All 6-DoF rigid-body RK4 dynamics, motor lag, aerodynamics, compliant landing-gear contact, SoftPX4 control loops, 3-layer CTBR thrust mapping, sensor noise/saturation, domain randomization, and canonical airframe specs (`x500`, `iris`) live exclusively in `crates/heavenjo-core`.
+1. **Single Authoritative Physics Kernel**: All 6-DoF rigid-body RK4 dynamics, motor lag, aerodynamics, compliant landing-gear contact, SoftPX4 control loops, 3-layer CTBR thrust mapping, sensor noise/saturation, domain randomization, and the registry loader live in `crates/heavenjo-core`. See [model sources and import](AIRFRAMES_AND_SCENES.md) and [PX4 comparison](PX4_PARITY.md).
 2. **Zero Silent Fallback**: `heavenjo/_rust_core.py` requires the compiled `heavenjo_rs` PyO3 extension and raises an explicit `ImportError` if absent—never silently falling back to a duplicate Python dynamics engine.
 3. **Decoupled MuJoCo Boundary**: `MuJoCoVisualBackend` (Python) and `heavenjo-sim` (Rust) use MuJoCo **solely** for 3D scene rendering (`mj_forward` on a `mocap="true"` body) and geometric obstacle distance/collision checks (`mj_geomDistance`). MuJoCo **never** integrates drone physics.
 4. **True Physics vs Sensor Measurement Separation**: `QuadState` stores exact unclipped inertial acceleration (`acc_ned`) and specific force (`imu_accel_frd`) conserving discrete touchdown impulse. `SensorModel` applies realistic noise, bias, and hardware full-scale clipping (`±16g`, `±2000 deg/s`) without ever altering physical truth.
@@ -54,16 +54,9 @@ HeavenJo follows a **Single-Kernel, Dual-Frontend** architecture:
 
 ## 3. Unified 3-Layer CTBR Physics / CTBR 三层物理语义
 
-All control interfaces maintain identical physical semantics across `x500`, `iris`, and custom airframes:
-1. **Physical Specific Thrust $c$ [$\text{m/s}^2$]** (`ControlMode.CTBR`): hover equilibrium is always $c = g = 9.80665\ \text{m/s}^2$, $\omega_{\text{req}} = \sqrt{mc / (N k_f)}$.
-2. **Motor Command $u \in [0, 1]$** (`ControlMode.MOTOR` / `HIL_ACTUATOR_CONTROLS`): $\omega_{\text{cmd}}(u, V) = (\omega_{\text{idle}} + u(\omega_{\max} - \omega_{\text{idle}})) \cdot s_V$.
-3. **PX4 Normalized Collective Thrust $T_{\text{norm}} \in [0, 1]$** (`ControlMode.CTBR_NORM` / `SET_ATTITUDE_TARGET.thrust` / `MPC_THR_HOVER`): aligned 1:1 with PX4 `FunctionMotors.hpp` ($k = \text{THR\_MDL\_FAC} = 1.0$):
-   $$T_{\text{norm}}(u; k) = k u^2 + (1 - k) u$$
+The physical CTBR command is specific thrust in m/s^2. Hover requires 9.80665 m/s^2. For each of N identical rotors the required speed is `sqrt(mass * specific_thrust / (N * motor_constant))`.
 
-| Airframe | Mass (kg) | Hover $\omega$ (rad/s) | Hover Motor $u$ | Hover Normalized $T_{\text{norm}}$ ($k=1.0$) |
-|---|---:|---:|---:|---:|
-| `x500` (`4001_gz_x500`) | 2.0643 | 769.43 | 0.728744 | 0.531068 |
-| `iris` (`10015_gazebo-classic_iris`) | 1.5350 | 802.75 | 0.702746 | 0.493852 |
+The plant maps motor command u to `min(max_rot_velocity, idle_rot_velocity + u * input_scaling) * voltage_scale`. If input scaling is absent, use maximum minus idle. The firmware mapping is `T = k*u^2 + (1-k)*u`, where k comes from the selected airframe. Legacy bare conversion helpers retain k=1 for compatibility. The [airframe table](AIRFRAMES_AND_SCENES.md) distinguishes the initial firmware estimate from the analytical equilibrium.
 
 ---
 
@@ -85,3 +78,7 @@ pytest -v tests/
 cargo build --release -p heavenjo-studio
 powershell -ExecutionPolicy Bypass -File scripts/package_rust_release.ps1
 ```
+
+## 5. 研究计划
+
+[Real2Sim 机型辨识与三方验证计划](REAL2SIM_PLAN.md)
