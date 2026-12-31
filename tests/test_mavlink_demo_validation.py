@@ -75,6 +75,8 @@ class MockVehicle:
         self.single_spike_sent = False
         self.dup_boot_ms: int | None = None
         self.short_drop_sent = False
+        self.delayed_high_count = 0
+        self.delayed_base_boot_ms: int | None = None
 
     def start(self) -> None:
         self._thread.start()
@@ -229,6 +231,41 @@ class MockVehicle:
                         z = 0.0
                         rogue_lp = self.wrong_comp_mav.local_position_ned_encode(t_ms, 0.0, 0.0, -1.60, 0.0, 0.0, 0.0)
                         self._send(rogue_lp, self.wrong_comp_mav)
+                    elif self.scenario == "delayed_136ms_vehicle_time_drop_005m":
+                        # Deliver 35 distinct high samples spanning only 136ms of vehicle time_boot_ms (4ms step)
+                        # spread across >0.8s of receiver wall time, then drop to 0.05m!
+                        if dt_off < 0.10:
+                            z = 0.0
+                        elif self.delayed_high_count < 35:
+                            if self.delayed_base_boot_ms is None:
+                                self.delayed_base_boot_ms = t_ms
+                            t_ms = (self.delayed_base_boot_ms + self.delayed_high_count * 4) & 0xFFFFFFFF
+                            z = -1.55
+                            self.delayed_high_count += 1
+                        else:
+                            t_ms = (self.delayed_base_boot_ms + self.delayed_high_count * 4 + 40) & 0xFFFFFFFF
+                            self.delayed_high_count += 1
+                            z = -0.05
+                    elif self.scenario == "vehicle_time_jump_gap":
+                        # Continuous 25Hz receiver cadence (>0.85s wall time) with an 860ms vehicle-time jump
+                        # between sample 4 (+40ms) and sample 5 (+900ms), then 150ms of vehicle time before
+                        # dropping to 0.05m: total vehicle span is 1.05s, but continuous span is only 0.15s!
+                        if dt_off < 0.10:
+                            z = 0.0
+                        elif self.delayed_high_count < 5:
+                            if self.delayed_base_boot_ms is None:
+                                self.delayed_base_boot_ms = t_ms
+                            t_ms = (self.delayed_base_boot_ms + self.delayed_high_count * 10) & 0xFFFFFFFF
+                            z = -1.55
+                            self.delayed_high_count += 1
+                        elif self.delayed_high_count < 21:
+                            t_ms = (self.delayed_base_boot_ms + 900 + (self.delayed_high_count - 5) * 10) & 0xFFFFFFFF
+                            z = -1.55
+                            self.delayed_high_count += 1
+                        else:
+                            t_ms = (self.delayed_base_boot_ms + 1100 + (self.delayed_high_count - 21) * 40) & 0xFFFFFFFF
+                            self.delayed_high_count += 1
+                            z = -0.05
 
                 if send_this:
                     lp = self.mav.local_position_ned_encode(t_ms, 0.0, 0.0, z, 0.0, 0.0, 0.0)
@@ -268,6 +305,8 @@ def _run_demo_against_mock(scenario: str, timeout_s: float = 25.0) -> tuple[int,
         "short_044s_silence_then_drop_005m",
         "duplicate_time_boot_ms",
         "wrong_component_42",
+        "delayed_136ms_vehicle_time_drop_005m",
+        "vehicle_time_jump_gap",
     ],
 )
 def test_demo_rejects_adversarial_scenarios(scenario: str) -> None:
@@ -298,9 +337,17 @@ def test_demo_passes_against_live_rust_virtual_px4() -> None:
     stop_evt = threading.Event()
 
     def sim_loop() -> None:
+        # Pace true 1.0x real-time (250 Hz) via wall-clock accumulator (Windows sleep granularity is ~15.6ms)
+        t_prev = time.perf_counter()
+        accum = 0.0
         while not stop_evt.is_set():
-            sim.tick(0.004)
-            time.sleep(0.004)
+            now = time.perf_counter()
+            accum = min(accum + (now - t_prev), 0.04)
+            t_prev = now
+            while accum >= 0.004:
+                sim.tick(0.004)
+                accum -= 0.004
+            time.sleep(0.002)
 
     th = threading.Thread(target=sim_loop, daemon=True)
     th.start()

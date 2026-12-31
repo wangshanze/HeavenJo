@@ -138,14 +138,18 @@ def _is_strictly_newer_u64(ts: int, prev: Optional[int]) -> bool:
     return ts > prev
 
 
-def drain_state(conn, state: dict) -> List[Tuple[float, float]]:
-    """Drain bounded MAVLink batch strictly from target (sys, comp); return distinct `(alt_m, recv_t)` samples."""
+def drain_state(conn, state: dict) -> List[Tuple[str, float, float, float]]:
+    """Drain bounded MAVLink batch strictly from target (sys, comp).
+
+    Returns distinct `(stream, alt_m, recv_t, veh_t_s)` samples where `veh_t_s` is the
+    unwrapped monotonic vehicle measurement timestamp in seconds for that stream.
+    """
     # Bound per-tick drain count: PX4 SITL Onboard streams >500 msgs/s, so an unbounded
     # `while True` loop would starve the control loop and never send ARM/setpoints!
     now = time.monotonic()
     target_sys = state["target_sys"]
     target_comp = state["target_comp"]
-    new_samples: List[Tuple[float, float]] = []
+    new_samples: List[Tuple[str, float, float, float]] = []
     for _ in range(60):
         msg = conn.recv_match(blocking=False)
         if msg is None:
@@ -162,16 +166,20 @@ def drain_state(conn, state: dict) -> List[Tuple[float, float]]:
             if not _matches_target(msg, target_sys, target_comp, check_comp=True):
                 continue
             boot_ms = int(getattr(msg, "time_boot_ms", 0)) & 0xFFFFFFFF
-            if not _is_strictly_newer_u32(boot_ms, state["last_lpn_boot_ms"]):
+            prev_ms = state["last_lpn_boot_ms"]
+            if not _is_strictly_newer_u32(boot_ms, prev_ms):
                 continue
+            if prev_ms is None:
+                state["lpn_unwrapped_ms"] = boot_ms
+            else:
+                state["lpn_unwrapped_ms"] += (boot_ms - prev_ms) & 0xFFFFFFFF
             state["last_lpn_boot_ms"] = boot_ms
+            veh_t_s = state["lpn_unwrapped_ms"] * 1e-3
             pos = (float(msg.x), float(msg.y), float(msg.z))
             state["pos"] = pos
             state["pos_seq"] += 1
             state["last_pos_t"] = now
-            if state["last_sample_ms"] != boot_ms:
-                state["last_sample_ms"] = boot_ms
-                new_samples.append((-pos[2], now))
+            new_samples.append(("LPN", -pos[2], now, veh_t_s))
         elif mtype == "ODOMETRY":
             if not _matches_target(msg, target_sys, target_comp, check_comp=True):
                 continue
@@ -179,14 +187,12 @@ def drain_state(conn, state: dict) -> List[Tuple[float, float]]:
             if not _is_strictly_newer_u64(t_usec, state["last_odom_usec"]):
                 continue
             state["last_odom_usec"] = t_usec
+            veh_t_s = t_usec * 1e-6
             pos = (float(msg.x), float(msg.y), float(msg.z))
             state["pos"] = pos
             state["pos_seq"] += 1
             state["last_pos_t"] = now
-            t_ms = (t_usec // 1000) & 0xFFFFFFFF
-            if state["last_sample_ms"] != t_ms:
-                state["last_sample_ms"] = t_ms
-                new_samples.append((-pos[2], now))
+            new_samples.append(("ODOM", -pos[2], now, veh_t_s))
         elif mtype == "STATUSTEXT":
             if _matches_target(msg, target_sys, target_comp, check_comp=True):
                 print(f"[PX4] {msg.text}", flush=True)
@@ -298,8 +304,8 @@ def main() -> None:
         "last_pos_t": 0.0,
         "last_hb_t": t0,
         "last_lpn_boot_ms": None,
+        "lpn_unwrapped_ms": 0,
         "last_odom_usec": None,
-        "last_sample_ms": None,
     }
 
     # Capture current local XY so takeoff lifts straight up from spawn position
@@ -345,12 +351,11 @@ def main() -> None:
     if (time.monotonic() - state["last_hb_t"]) > HB_FRESH_TIMEOUT_S:
         abort_safely(conn, state, "HEARTBEAT became stale before climb started.")
 
-    # 2. Climb to 1.5m and verify continuous fresh distinct altitude samples >= 1.25m spanning >= 0.8s!
+    # 2. Climb to 1.5m and verify continuous fresh distinct altitude samples >= 1.25m spanning
+    #    >= 0.8s in BOTH receiver time AND vehicle measurement time (per stream, no cross-clock mixing)!
     print("[pymavlink] ARMED in OFFBOARD! Climbing to 1.5m ...", flush=True)
     climb_deadline = time.monotonic() + 8.0
-    reached_since: Optional[float] = None
-    last_good_t: Optional[float] = None
-    stable_pos_count = 0
+    stream_win: dict[str, dict[str, float | int]] = {}
     climb_ok = False
     pos_seq_at_climb_start = state["pos_seq"]
 
@@ -370,56 +375,79 @@ def main() -> None:
         if (now - state["last_hb_t"]) > HB_FRESH_TIMEOUT_S:
             abort_safely(conn, state, "Climb interrupted: HEARTBEAT timed out.")
 
-        # If position telemetry went stale, immediately reset stabilization timer!
+        # If position telemetry went stale, immediately reset all stabilization windows!
         if (now - state["last_pos_t"]) > POS_FRESH_TIMEOUT_S:
-            if reached_since is not None:
+            if stream_win:
                 print("[pymavlink] Position telemetry stale during climb; resetting stability timer.", flush=True)
-            reached_since = None
-            last_good_t = None
-            stable_pos_count = 0
+                stream_win.clear()
         else:
-            # Inspect EVERY distinct newly arrived altitude sample so a transient dip or silence cannot slip through
-            for alt_sample, sample_t in new_samples:
+            # Inspect EVERY distinct newly arrived altitude sample so dips, silences, or delayed-burst
+            # vehicle timestamps cannot slip through
+            for stream_name, alt_sample, sample_recv_t, sample_veh_t in new_samples:
                 if alt_sample >= CLIMB_TARGET_ALT_M:
-                    if reached_since is None:
-                        reached_since = sample_t
-                        last_good_t = sample_t
-                        stable_pos_count = 1
-                        print(f"[pymavlink] Reached altitude {alt_sample:.2f}m, stabilizing ...", flush=True)
+                    was_empty = len(stream_win) == 0
+                    w = stream_win.get(stream_name)
+                    if w is None:
+                        stream_win[stream_name] = {
+                            "first_recv_t": sample_recv_t,
+                            "last_recv_t": sample_recv_t,
+                            "first_veh_t": sample_veh_t,
+                            "last_veh_t": sample_veh_t,
+                            "count": 1,
+                        }
+                        if was_empty:
+                            print(f"[pymavlink] Reached altitude {alt_sample:.2f}m, stabilizing ...", flush=True)
                     else:
-                        last_good_t = sample_t
-                        stable_pos_count += 1
+                        recv_gap = sample_recv_t - float(w["last_recv_t"])
+                        veh_gap = sample_veh_t - float(w["last_veh_t"])
+                        if recv_gap > POS_FRESH_TIMEOUT_S or veh_gap > POS_FRESH_TIMEOUT_S:
+                            # Discontinuity in receiver or vehicle measurement time resets this stream's window
+                            stream_win[stream_name] = {
+                                "first_recv_t": sample_recv_t,
+                                "last_recv_t": sample_recv_t,
+                                "first_veh_t": sample_veh_t,
+                                "last_veh_t": sample_veh_t,
+                                "count": 1,
+                            }
+                        else:
+                            w["last_recv_t"] = sample_recv_t
+                            w["last_veh_t"] = sample_veh_t
+                            w["count"] = int(w["count"]) + 1
                 else:
-                    if reached_since is not None:
+                    if stream_win:
                         print(
                             f"[pymavlink] Altitude dipped to {alt_sample:.2f}m (< {CLIMB_TARGET_ALT_M:.2f}m); "
                             f"resetting stability timer.",
                             flush=True,
                         )
-                    reached_since = None
-                    last_good_t = None
-                    stable_pos_count = 0
+                        stream_win.clear()
 
-            # Stabilization passes ONLY when actual qualifying distinct samples span >= CLIMB_HOLD_S
-            # (first-to-last valid sample time difference, NOT wall-clock silence!)
-            if (
-                reached_since is not None
-                and last_good_t is not None
-                and stable_pos_count >= CLIMB_MIN_STABLE_SAMPLES
-                and (last_good_t - reached_since) >= CLIMB_HOLD_S
-            ):
-                climb_ok = True
+            # Stabilization passes ONLY when a single consistent stream has >= CLIMB_MIN_STABLE_SAMPLES
+            # spanning >= CLIMB_HOLD_S in BOTH receiver time AND vehicle measurement time
+            for w in stream_win.values():
+                recv_span = float(w["last_recv_t"]) - float(w["first_recv_t"])
+                veh_span = float(w["last_veh_t"]) - float(w["first_veh_t"])
+                if (
+                    int(w["count"]) >= CLIMB_MIN_STABLE_SAMPLES
+                    and recv_span >= CLIMB_HOLD_S
+                    and veh_span >= CLIMB_HOLD_S
+                ):
+                    climb_ok = True
+                    break
+            if climb_ok:
                 break
 
         time.sleep(0.025)
 
     if not climb_ok:
+        max_samples = max((int(w["count"]) for w in stream_win.values()), default=0)
+        max_veh_span = max((float(w["last_veh_t"]) - float(w["first_veh_t"]) for w in stream_win.values()), default=0.0)
         abort_safely(
             conn,
             state,
             f"Did not achieve continuous stable >= {CLIMB_TARGET_ALT_M:.2f}m takeoff altitude within 8s "
             f"(alt={-state['pos'][2]:.2f}m, new_pos_updates={state['pos_seq'] - pos_seq_at_climb_start}, "
-            f"stable_samples={stable_pos_count}).",
+            f"stable_samples={max_samples}, vehicle_span={max_veh_span:.3f}s).",
         )
 
     # 3. Position waypoint forward (+1.8m North)
