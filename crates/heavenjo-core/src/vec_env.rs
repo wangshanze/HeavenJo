@@ -12,12 +12,10 @@ use rayon::prelude::*;
 
 use crate::airframes::AirframeSpec;
 use crate::domain_rand::{DomainRandConfig, SampledDomainParams};
-use crate::frames::{euler_to_quat, normalize_quat, Quat, Vec3};
+use crate::frames::{euler_to_quat, normalize_quat, Quat, Vec3, GRAVITY};
 use crate::quad_6dof::{CrashConfig, Quad6DoF, QuadState};
 use crate::sensors::{sample_sensors, SensorConfig, SensorMeasurement, SimRng};
 use crate::soft_px4::{ControlMode, SoftPX4Controller};
-
-pub const MAX_DELAY_STEPS: usize = 16;
 
 pub fn cpu_parallel_threads() -> usize {
     rayon::current_num_threads()
@@ -84,53 +82,57 @@ pub fn pack_flags(s: &QuadState, m: &SensorMeasurement) -> u8 {
     f
 }
 
-/// Fixed-capacity zero-allocation delay line for actions (`[f64; 5]`) or observations (`[f64; 13]`).
+/// Mode-tagged action entry stored inside the action delay ring buffer.
+#[derive(Debug, Clone, Copy)]
+enum QueuedAction {
+    /// Pre-filled after reset until the first caller command exits the delay queue.
+    Neutral,
+    /// Caller command paired with the ControlMode under which it was submitted.
+    Command { mode: ControlMode, action: [f64; 5] },
+}
+
+/// Dynamic-capacity ring-buffer delay line allocated only on `new`/`reset` (zero allocation in step loop).
 #[derive(Debug, Clone)]
-struct DelayQueue<const D: usize> {
-    buf: [[f64; D]; MAX_DELAY_STEPS + 1],
+struct DelayQueue<T: Copy> {
+    buf: Vec<T>,
     delay: usize,
     head: usize,
 }
 
-impl<const D: usize> DelayQueue<D> {
-    fn new(delay: usize, init_val: [f64; D]) -> Self {
+impl<T: Copy> DelayQueue<T> {
+    fn new(delay: usize, init_val: T) -> Self {
         Self {
-            buf: [init_val; MAX_DELAY_STEPS + 1],
-            delay: delay.min(MAX_DELAY_STEPS),
+            buf: vec![init_val; delay + 1],
+            delay,
             head: 0,
         }
     }
 
-    fn reset(&mut self, delay: usize, init_val: [f64; D]) {
-        self.delay = delay.min(MAX_DELAY_STEPS);
+    fn reset(&mut self, delay: usize, init_val: T) {
+        self.delay = delay;
         self.head = 0;
-        self.buf = [init_val; MAX_DELAY_STEPS + 1];
+        let cap = delay + 1;
+        self.buf.clear();
+        self.buf.resize(cap, init_val);
     }
 
     #[inline]
-    fn push_and_read(&mut self, value: [f64; D]) -> [f64; D] {
+    fn push_and_read(&mut self, value: T) -> T {
         if self.delay == 0 {
             self.buf[0] = value;
             return value;
         }
-        let cap = MAX_DELAY_STEPS + 1;
+        let cap = self.buf.len(); // always == self.delay + 1
         self.buf[self.head] = value;
-        let read_idx = (self.head + cap - self.delay) % cap;
-        let out = self.buf[read_idx];
-        self.head = (self.head + 1) % cap;
+        let next_head = (self.head + 1) % cap;
+        let out = self.buf[next_head];
+        self.head = next_head;
         out
     }
 
     #[inline]
-    fn peek_delayed(&self) -> [f64; D] {
-        if self.delay == 0 {
-            return self.buf[0];
-        }
-        let cap = MAX_DELAY_STEPS + 1;
-        // `head` points to next write slot, so most recent write was `(head + cap - 1) % cap`
-        let last_write = (self.head + cap - 1) % cap;
-        let read_idx = (last_write + cap - self.delay) % cap;
-        self.buf[read_idx]
+    fn peek_delayed(&self) -> T {
+        self.buf[self.head]
     }
 }
 
@@ -146,8 +148,12 @@ pub struct EnvSlot {
     pub last_motor_cmd: [f64; 4],
     pub last_meas: SensorMeasurement,
     pub sampled: SampledDomainParams,
-    action_q: DelayQueue<5>,
-    obs_q: DelayQueue<13>,
+    init_pos_ned: Vec3,
+    init_quat: Quat,
+    init_yaw: f64,
+    init_hover: bool,
+    action_q: DelayQueue<QueuedAction>,
+    obs_q: DelayQueue<SensorMeasurement>,
 }
 
 impl EnvSlot {
@@ -163,7 +169,10 @@ impl EnvSlot {
         quad.crash_cfg = crash_cfg;
         let ctrl = SoftPX4Controller::new(&sampled.controller_spec);
         let last_meas = sample_sensors(&quad.state, &sampled.sensor_cfg, &mut rng);
-        let init_obs = last_meas.state_13d();
+        let init_pos_ned = quad.state.pos_ned;
+        let init_quat = quad.state.quat_frd_to_ned;
+        let init_yaw = quad.state.euler_rpy()[2];
+        let init_hover = quad.state.armed && !quad.state.on_ground;
         Self {
             quad,
             ctrl,
@@ -174,8 +183,92 @@ impl EnvSlot {
             last_motor_cmd: [0.0; 4],
             last_meas,
             sampled,
-            action_q: DelayQueue::new(0, [0.0, 0.0, 0.0, 0.0, f64::NAN]),
-            obs_q: DelayQueue::new(0, init_obs),
+            init_pos_ned,
+            init_quat,
+            init_yaw,
+            init_hover,
+            action_q: DelayQueue::new(0, QueuedAction::Neutral),
+            obs_q: DelayQueue::new(0, last_meas),
+        }
+    }
+
+    #[inline]
+    fn neutral_command(&self, mode: ControlMode) -> (ControlMode, [f64; 5]) {
+        if !self.quad.state.armed {
+            return (ControlMode::Motor, [0.0, 0.0, 0.0, 0.0, f64::NAN]);
+        }
+        if self.init_hover {
+            match mode {
+                ControlMode::Position => (
+                    ControlMode::Position,
+                    [
+                        self.init_pos_ned[0],
+                        self.init_pos_ned[1],
+                        self.init_pos_ned[2],
+                        self.init_yaw,
+                        f64::NAN,
+                    ],
+                ),
+                ControlMode::Velocity => (ControlMode::Velocity, [0.0, 0.0, 0.0, 0.0, f64::NAN]),
+                ControlMode::Attitude => {
+                    let thr = self
+                        .ctrl
+                        .thrust_mapper
+                        .specific_thrust_to_px4_thrust(GRAVITY, self.quad.state.battery_voltage);
+                    (
+                        ControlMode::Attitude,
+                        [
+                            thr,
+                            self.init_quat[0],
+                            self.init_quat[1],
+                            self.init_quat[2],
+                            self.init_quat[3],
+                        ],
+                    )
+                }
+                ControlMode::Ctbr => (ControlMode::Ctbr, [GRAVITY, 0.0, 0.0, 0.0, f64::NAN]),
+                ControlMode::CtbrNorm => {
+                    let thr = self
+                        .ctrl
+                        .thrust_mapper
+                        .specific_thrust_to_px4_thrust(GRAVITY, self.quad.state.battery_voltage);
+                    (ControlMode::CtbrNorm, [thr, 0.0, 0.0, 0.0, f64::NAN])
+                }
+                ControlMode::Motor => {
+                    let u = self
+                        .ctrl
+                        .thrust_mapper
+                        .specific_thrust_to_motor_cmd(GRAVITY, self.quad.state.battery_voltage);
+                    (ControlMode::Motor, [u, u, u, u, f64::NAN])
+                }
+            }
+        } else {
+            match mode {
+                ControlMode::Position => (
+                    ControlMode::Position,
+                    [
+                        self.init_pos_ned[0],
+                        self.init_pos_ned[1],
+                        self.init_pos_ned[2],
+                        self.init_yaw,
+                        f64::NAN,
+                    ],
+                ),
+                ControlMode::Velocity => (ControlMode::Velocity, [0.0, 0.0, 0.0, 0.0, f64::NAN]),
+                ControlMode::Attitude => (
+                    ControlMode::Attitude,
+                    [
+                        0.0,
+                        self.init_quat[0],
+                        self.init_quat[1],
+                        self.init_quat[2],
+                        self.init_quat[3],
+                    ],
+                ),
+                ControlMode::Ctbr | ControlMode::CtbrNorm | ControlMode::Motor => {
+                    (mode, [0.0, 0.0, 0.0, 0.0, f64::NAN])
+                }
+            }
         }
     }
 
@@ -219,16 +312,19 @@ impl EnvSlot {
         let yaw0 = self.quad.state.euler_rpy()[2];
         self.ctrl.reset(yaw0);
         self.step_count = 0;
-        self.last_motor_cmd = if hover_init && armed && !self.quad.state.on_ground {
+        self.init_pos_ned = self.quad.state.pos_ned;
+        self.init_quat = self.quad.state.quat_frd_to_ned;
+        self.init_yaw = yaw0;
+        self.init_hover = hover_init && armed && !self.quad.state.on_ground;
+        self.last_motor_cmd = if self.init_hover {
             [self.quad.spec.hover_motor_cmd(); 4]
         } else {
             [0.0; 4]
         };
         self.last_meas = sample_sensors(&self.quad.state, &self.sensor_cfg, &mut self.rng);
-        let init_obs = self.last_meas.state_13d();
-        let neutral_act = [pos_ned[0], pos_ned[1], pos_ned[2], yaw0, f64::NAN];
-        self.action_q.reset(self.sampled.action_delay_steps, neutral_act);
-        self.obs_q.reset(self.sampled.obs_delay_steps, init_obs);
+        self.action_q
+            .reset(self.sampled.action_delay_steps, QueuedAction::Neutral);
+        self.obs_q.reset(self.sampled.obs_delay_steps, self.last_meas);
     }
 
     #[inline]
@@ -238,12 +334,19 @@ impl EnvSlot {
         mode: ControlMode,
         dt_phys: f64,
         substeps: usize,
-    ) -> [f64; 13] {
-        let act = self.action_q.push_and_read(raw_action);
+    ) -> SensorMeasurement {
+        let queued = self.action_q.push_and_read(QueuedAction::Command {
+            mode,
+            action: raw_action,
+        });
+        let (exec_mode, act) = match queued {
+            QueuedAction::Neutral => self.neutral_command(mode),
+            QueuedAction::Command { mode: m, action: a } => (m, a),
+        };
         let mut u = [0.0; 4];
         for _ in 0..substeps.max(1) {
             u = if self.quad.state.armed {
-                self.ctrl.compute_motor_commands(&self.quad.state, act, mode, dt_phys)
+                self.ctrl.compute_motor_commands(&self.quad.state, act, exec_mode, dt_phys)
             } else {
                 [0.0; 4]
             };
@@ -252,12 +355,17 @@ impl EnvSlot {
         self.last_motor_cmd = u;
         self.step_count += 1;
         self.last_meas = sample_sensors(&self.quad.state, &self.sensor_cfg, &mut self.rng);
-        self.obs_q.push_and_read(self.last_meas.state_13d())
+        self.obs_q.push_and_read(self.last_meas)
+    }
+
+    #[inline]
+    pub fn current_delayed_meas(&self) -> SensorMeasurement {
+        self.obs_q.peek_delayed()
     }
 
     #[inline]
     pub fn current_delayed_obs_13(&self) -> [f64; 13] {
-        self.obs_q.peek_delayed()
+        self.obs_q.peek_delayed().state_13d()
     }
 }
 
@@ -456,17 +564,17 @@ impl BatchQuadSim {
             if copy_n < 5 {
                 act[4] = f64::NAN;
             }
-            let delayed_obs = env.step_control(act, mode, dt_phys, sub);
+            let delayed_meas = env.step_control(act, mode, dt_phys, sub);
             pack_state_13(&env.quad.state, gt_s);
-            obs_s.copy_from_slice(&delayed_obs);
-            imu_s[0] = env.last_meas.accel_frd[0];
-            imu_s[1] = env.last_meas.accel_frd[1];
-            imu_s[2] = env.last_meas.accel_frd[2];
-            imu_s[3] = env.last_meas.gyro_frd[0];
-            imu_s[4] = env.last_meas.gyro_frd[1];
-            imu_s[5] = env.last_meas.gyro_frd[2];
+            pack_meas_13(&delayed_meas, obs_s);
+            imu_s[0] = delayed_meas.accel_frd[0];
+            imu_s[1] = delayed_meas.accel_frd[1];
+            imu_s[2] = delayed_meas.accel_frd[2];
+            imu_s[3] = delayed_meas.gyro_frd[0];
+            imu_s[4] = delayed_meas.gyro_frd[1];
+            imu_s[5] = delayed_meas.gyro_frd[2];
             mot_s.copy_from_slice(&env.quad.state.motor_omega);
-            *flag_s = pack_flags(&env.quad.state, &env.last_meas);
+            *flag_s = pack_flags(&env.quad.state, &delayed_meas);
         };
 
         if n <= 16 {
@@ -505,18 +613,18 @@ impl BatchQuadSim {
         out_flags: &mut [u8],
     ) {
         for (i, env) in self.envs.iter().enumerate() {
+            let delayed_meas = env.current_delayed_meas();
             pack_state_13(&env.quad.state, &mut out_gt_13[(i * 13)..((i + 1) * 13)]);
-            let obs = env.current_delayed_obs_13();
-            out_obs_13[(i * 13)..((i + 1) * 13)].copy_from_slice(&obs);
+            pack_meas_13(&delayed_meas, &mut out_obs_13[(i * 13)..((i + 1) * 13)]);
             let imu_s = &mut out_imu_6[(i * 6)..((i + 1) * 6)];
-            imu_s[0] = env.last_meas.accel_frd[0];
-            imu_s[1] = env.last_meas.accel_frd[1];
-            imu_s[2] = env.last_meas.accel_frd[2];
-            imu_s[3] = env.last_meas.gyro_frd[0];
-            imu_s[4] = env.last_meas.gyro_frd[1];
-            imu_s[5] = env.last_meas.gyro_frd[2];
+            imu_s[0] = delayed_meas.accel_frd[0];
+            imu_s[1] = delayed_meas.accel_frd[1];
+            imu_s[2] = delayed_meas.accel_frd[2];
+            imu_s[3] = delayed_meas.gyro_frd[0];
+            imu_s[4] = delayed_meas.gyro_frd[1];
+            imu_s[5] = delayed_meas.gyro_frd[2];
             out_motor_4[(i * 4)..((i + 1) * 4)].copy_from_slice(&env.quad.state.motor_omega);
-            out_flags[i] = pack_flags(&env.quad.state, &env.last_meas);
+            out_flags[i] = pack_flags(&env.quad.state, &delayed_meas);
         }
     }
 
@@ -587,5 +695,200 @@ mod tests {
         assert!((batch.envs[3].quad.state.pos_ned[2] - (-2.5)).abs() < 1e-12);
         assert_eq!(batch.envs[0].quad.state.pos_ned, env0_before);
         assert_eq!(batch.envs[5].quad.state.pos_ned, env5_before);
+    }
+
+    #[test]
+    fn test_p0_action_delay_reset_and_mode_switch_serial_and_rayon() {
+        let spec = AirframeSpec::x500();
+        let cal = spec.hover_calibration(None);
+
+        for num_envs in [2usize, 32usize] {
+            // 1. Constant hover with delay=2 across reset_all and reset_indices must match zero-delay
+            let mut dr = DomainRandConfig::default();
+            dr.enabled = true;
+            dr.action_delay_steps_range = [2, 2];
+
+            for (label, mode, act) in [
+                ("ctbr", ControlMode::Ctbr, [GRAVITY, 0.0, 0.0, 0.0, f64::NAN]),
+                ("ctbr_norm", ControlMode::CtbrNorm, [cal.hover_thrust_norm, 0.0, 0.0, 0.0, f64::NAN]),
+                ("position", ControlMode::Position, [0.0, 0.0, -1.5, 0.0, f64::NAN]),
+                ("velocity", ControlMode::Velocity, [0.0, 0.0, 0.0, 0.0, f64::NAN]),
+                ("attitude", ControlMode::Attitude, [cal.hover_thrust_norm, 1.0, 0.0, 0.0, 0.0]),
+                ("motor", ControlMode::Motor, [cal.hover_motor_cmd, cal.hover_motor_cmd, cal.hover_motor_cmd, cal.hover_motor_cmd, f64::NAN]),
+            ] {
+                let mut sim = BatchQuadSim::new_with_config(
+                    spec.clone(),
+                    num_envs,
+                    7,
+                    SensorConfig::default(),
+                    dr.clone(),
+                    CrashConfig::default(),
+                );
+                sim.reset_all([0.0, 0.0, -1.5], true);
+
+                let actions_flat: Vec<f64> = (0..num_envs).flat_map(|_| act).collect();
+                let mut gt = vec![0.0; num_envs * 13];
+                let mut obs = vec![0.0; num_envs * 13];
+                let mut imu = vec![0.0; num_envs * 6];
+                let mut mot = vec![0.0; num_envs * 4];
+                let mut flg = vec![0u8; num_envs];
+
+                for step in 0..5 {
+                    if step == 2 {
+                        sim.reset_indices(&[0], None, None, None, true, true, true);
+                    }
+                    sim.step_batch_flat(
+                        &actions_flat,
+                        5,
+                        mode,
+                        0.004,
+                        5,
+                        &mut gt,
+                        &mut obs,
+                        &mut imu,
+                        &mut mot,
+                        &mut flg,
+                    );
+                    for i in 0..num_envs {
+                        let vz = gt[i * 13 + 9];
+                        let wy = gt[i * 13 + 11];
+                        assert!(
+                            vz.abs() < 1e-6 && wy.abs() < 1e-6,
+                            "N={num_envs} {label} step={step} env={i}: unexpected impulse vz={vz}, wy={wy}"
+                        );
+                    }
+                }
+            }
+
+            // 2. POS -> CTBR mode switch under delay=2 must produce zero mode-mixing impulse
+            let mut sim_sw = BatchQuadSim::new_with_config(
+                spec.clone(),
+                num_envs,
+                11,
+                SensorConfig::default(),
+                dr.clone(),
+                CrashConfig::default(),
+            );
+            sim_sw.reset_all([0.0, 0.0, -1.5], true);
+            let pos_flat: Vec<f64> = (0..num_envs).flat_map(|_| [0.0, 0.0, -1.5, 0.0]).collect();
+            let ctbr_hover_flat: Vec<f64> = (0..num_envs).flat_map(|_| [GRAVITY, 0.0, 0.0, 0.0]).collect();
+            let ctbr_roll_flat: Vec<f64> = (0..num_envs).flat_map(|_| [GRAVITY, 0.5, 0.0, 0.0]).collect();
+            let mut gt = vec![0.0; num_envs * 13];
+            let mut obs = vec![0.0; num_envs * 13];
+            let mut imu = vec![0.0; num_envs * 6];
+            let mut mot = vec![0.0; num_envs * 4];
+            let mut flg = vec![0u8; num_envs];
+
+            for _ in 0..4 {
+                sim_sw.step_batch_flat(&pos_flat, 4, ControlMode::Position, 0.004, 5, &mut gt, &mut obs, &mut imu, &mut mot, &mut flg);
+            }
+            // Switch to CTBR hover: queued POS [0, 0, -1.5, 0] must execute as POS, not CTBR!
+            for s in 0..4 {
+                sim_sw.step_batch_flat(&ctbr_hover_flat, 4, ControlMode::Ctbr, 0.004, 5, &mut gt, &mut obs, &mut imu, &mut mot, &mut flg);
+                for i in 0..num_envs {
+                    assert!(
+                        gt[i * 13 + 9].abs() < 1e-6 && gt[i * 13 + 11].abs() < 1e-6,
+                        "N={num_envs} POS->CTBR switch step={s} env={i}: vz={}, wy={}",
+                        gt[i * 13 + 9],
+                        gt[i * 13 + 11]
+                    );
+                }
+            }
+            // Non-zero roll-rate command must take effect only after exact 2-step delay (on 3rd step)
+            for s in 1..=4 {
+                sim_sw.step_batch_flat(&ctbr_roll_flat, 4, ControlMode::Ctbr, 0.004, 5, &mut gt, &mut obs, &mut imu, &mut mot, &mut flg);
+                let wx = gt[(num_envs - 1) * 13 + 10];
+                if s <= 2 {
+                    assert!(wx.abs() < 1e-6, "N={num_envs} step={s}: command took effect early wx={wx}");
+                } else {
+                    assert!(wx > 0.05, "N={num_envs} step={s}: delayed roll command did not activate wx={wx}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_p0_exact_20_step_delay_and_imu_alignment_serial_and_rayon() {
+        let spec = AirframeSpec::x500();
+
+        for num_envs in [2usize, 32usize] {
+            // Exact 20-step action delay (no silent truncation at 16!)
+            let mut dr_act = DomainRandConfig::default();
+            dr_act.enabled = true;
+            dr_act.action_delay_steps_range = [20, 20];
+            let mut sim_act = BatchQuadSim::new_with_config(
+                spec.clone(),
+                num_envs,
+                21,
+                SensorConfig::default(),
+                dr_act,
+                CrashConfig::default(),
+            );
+            sim_act.reset_all([0.0, 0.0, -1.5], true);
+            assert_eq!(sim_act.envs[num_envs - 1].sampled.action_delay_steps, 20);
+
+            let act_step: Vec<f64> = (0..num_envs).flat_map(|_| [GRAVITY, 0.6, 0.0, 0.0]).collect();
+            let mut gt = vec![0.0; num_envs * 13];
+            let mut obs = vec![0.0; num_envs * 13];
+            let mut imu = vec![0.0; num_envs * 6];
+            let mut mot = vec![0.0; num_envs * 4];
+            let mut flg = vec![0u8; num_envs];
+            let mut first_gt_wx_step = None;
+            for step in 1..=25 {
+                sim_act.step_batch_flat(&act_step, 4, ControlMode::Ctbr, 0.004, 5, &mut gt, &mut obs, &mut imu, &mut mot, &mut flg);
+                let wx = gt[(num_envs - 1) * 13 + 10];
+                if first_gt_wx_step.is_none() && wx.abs() > 1e-6 {
+                    first_gt_wx_step = Some(step);
+                }
+            }
+            assert_eq!(first_gt_wx_step, Some(21), "N={num_envs}: 20-step action delay must activate at step 21");
+
+            // Exact 20-step obs delay + IMU/obs gyro & saturation alignment
+            let mut dr_obs = DomainRandConfig::default();
+            dr_obs.enabled = true;
+            dr_obs.obs_delay_steps_range = [20, 20];
+            let mut sim_obs = BatchQuadSim::new_with_config(
+                spec.clone(),
+                num_envs,
+                23,
+                SensorConfig::default(),
+                dr_obs,
+                CrashConfig::default(),
+            );
+            sim_obs.reset_all([0.0, 0.0, -1.5], true);
+            assert_eq!(sim_obs.envs[num_envs - 1].sampled.obs_delay_steps, 20);
+
+            let mut first_obs_wx_step = None;
+            let mut first_imu_wx_step = None;
+            for step in 1..=25 {
+                sim_obs.step_batch_flat(&act_step, 4, ControlMode::Ctbr, 0.004, 5, &mut gt, &mut obs, &mut imu, &mut mot, &mut flg);
+                for i in 0..num_envs {
+                    for axis in 0..3 {
+                        assert!(
+                            (obs[i * 13 + 10 + axis] - imu[i * 6 + 3 + axis]).abs() < 1e-12,
+                            "N={num_envs} step={step} env={i} axis={axis}: obs gyro != imu gyro"
+                        );
+                    }
+                }
+                let owx = obs[(num_envs - 1) * 13 + 10];
+                let iwx = imu[(num_envs - 1) * 6 + 3];
+                if first_obs_wx_step.is_none() && owx.abs() > 1e-6 {
+                    first_obs_wx_step = Some(step);
+                }
+                if first_imu_wx_step.is_none() && iwx.abs() > 1e-6 {
+                    first_imu_wx_step = Some(step);
+                }
+            }
+            assert_eq!(first_obs_wx_step, Some(21), "N={num_envs}: 20-step obs delay must appear at step 21");
+            assert_eq!(first_imu_wx_step, Some(21), "N={num_envs}: 20-step IMU delay must match obs at step 21");
+
+            // Also verify write_states_flat (get_states) preserves IMU/obs alignment
+            sim_obs.write_states_flat(&mut gt, &mut obs, &mut imu, &mut mot, &mut flg);
+            for i in 0..num_envs {
+                for axis in 0..3 {
+                    assert!((obs[i * 13 + 10 + axis] - imu[i * 6 + 3 + axis]).abs() < 1e-12);
+                }
+            }
+        }
     }
 }

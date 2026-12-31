@@ -21,7 +21,8 @@ use egui::{
     Align2, Color32, ColorImage, FontFamily, FontId, Id, Margin, Order, Pos2, Rect, RichText, Rounding, Sense, Stroke,
     TextStyle, TextureHandle, TextureOptions, Vec2,
 };
-use egui_plot::{Legend, Line, Plot, PlotPoints};
+use std::ops::RangeInclusive;
+use egui_plot::{uniform_grid_spacer, GridInput, GridMark, Line, Plot, PlotPoints};
 
 use heavenjo_core::frames::{ned_to_mujoco_pos, GRAVITY};
 use heavenjo_core::{
@@ -136,6 +137,186 @@ fn depth_to_color_image(depth_m: &[f32], w: usize, h: usize, min_m: f32, max_m: 
 
 fn rgb_to_color_image(rgb: &[u8], w: usize, h: usize) -> ColorImage {
     ColorImage::from_rgb([w, h], rgb)
+}
+
+/// Choose a standard 1-2-5 "nice" tick step so plots always show readable non-zero labels at any scale
+/// (avoiding `log_grid_spacer(10)` gaps where e.g. `[-0.057, +0.057]` only labels `0`).
+fn nice_125_step(span: f64, target_ticks: f64) -> f64 {
+    if !span.is_finite() || span <= 1e-12 {
+        return 1.0;
+    }
+    let raw = span / target_ticks.max(1.0);
+    let exp = raw.log10().floor();
+    let mag = 10.0_f64.powf(exp);
+    let norm = raw / mag;
+    let nice = if norm <= 1.25 {
+        1.0
+    } else if norm <= 2.5 {
+        2.0
+    } else if norm <= 5.5 {
+        5.0
+    } else {
+        10.0
+    };
+    nice * mag
+}
+
+fn nice_125_y_grid_spacer(input: GridInput) -> [f64; 3] {
+    let span = (input.bounds.1 - input.bounds.0).abs();
+    let major = nice_125_step(span, 4.0);
+    [major * 2.0, major, major * 0.5]
+}
+
+fn nice_125_x_grid_spacer(input: GridInput) -> [f64; 3] {
+    let span = (input.bounds.1 - input.bounds.0).abs();
+    let major = nice_125_step(span, 3.5);
+    [major * 2.0, major, major * 0.5]
+}
+
+/// Compute exact decimal places needed for `step` so half-steps like `2.5` or `0.025` never round to `2` or `0.03`.
+fn exact_step_decimals(step: f64) -> usize {
+    if !step.is_finite() || step <= 0.0 {
+        return 0;
+    }
+    let mut dec = (-step.log10().floor()).max(0.0) as usize;
+    while dec < 6 {
+        let scaled = step * 10.0_f64.powi(dec as i32);
+        if (scaled - scaled.round()).abs() <= 1e-6 {
+            break;
+        }
+        dec += 1;
+    }
+    dec
+}
+
+/// Format an angle tick in degrees with zero clutter:
+/// - Values numerically equal to zero always render as `"0°"` (never `"-0°"` or `"0.00000000000000"`).
+/// - Very small non-zero scales use compact scientific notation (`"2.0e-4°"`).
+/// - Normal scales match the grid step exactly without rounding drift (`"10°"`, `"0.05°"`, `"0.025°"`).
+fn format_angle_deg_tick(mark: GridMark, range: &RangeInclusive<f64>) -> String {
+    let step = mark.step_size.abs();
+    let span = (range.end() - range.start()).abs();
+    let zero_tol = (step * 1e-6).max(span * 1e-9).max(1e-12);
+    if mark.value.abs() <= zero_tol {
+        return "0°".to_string();
+    }
+    if step < 1e-3 || (span > 0.0 && span < 5e-3) {
+        format!("{:.1e}°", mark.value)
+    } else {
+        let dec = exact_step_decimals(step).min(3);
+        format!("{:.*}°", dec, mark.value)
+    }
+}
+
+/// Format a position/altitude tick in meters cleanly (`"0m"`, `"1.5m"`, `"0.25m"`).
+fn format_meters_tick(mark: GridMark, range: &RangeInclusive<f64>) -> String {
+    let step = mark.step_size.abs();
+    let span = (range.end() - range.start()).abs();
+    let zero_tol = (step * 1e-6).max(span * 1e-9).max(1e-12);
+    if mark.value.abs() <= zero_tol {
+        return "0m".to_string();
+    }
+    if step < 1e-3 || (span > 0.0 && span < 5e-3) {
+        format!("{:.1e}m", mark.value)
+    } else {
+        let dec = exact_step_decimals(step).min(3);
+        format!("{:.*}m", dec, mark.value)
+    }
+}
+
+/// Format time axis ticks cleanly in seconds (`"0s"`, `"2.5s"`, `"5s"`, `"10s"`).
+fn format_time_s_tick(mark: GridMark, _range: &RangeInclusive<f64>) -> String {
+    let step = mark.step_size.abs();
+    if mark.value.abs() < 1e-9 {
+        "0s".to_string()
+    } else {
+        let dec = exact_step_decimals(step).min(2);
+        format!("{:.*}s", dec, mark.value)
+    }
+}
+
+/// Format a live/hover angle readout in degrees without mutating underlying telemetry.
+fn format_angle_deg_value(val: f64) -> String {
+    if !val.is_finite() || val.abs() < 1e-12 {
+        "0.0°".to_string()
+    } else if val.abs() < 1e-2 {
+        format!("{val:+.1e}°")
+    } else if val.abs() < 10.0 {
+        format!("{val:+.2}°")
+    } else {
+        format!("{val:+.1}°")
+    }
+}
+
+/// Compute clean auto-fit Y bounds `(y_min, y_max)` for the Attitude RPY (°) plot
+/// directly from unmodified raw telemetry buffers:
+/// - All-zero or pure floating-point noise (`max_abs < 1e-9°`): returns `(-1.0, 1.0)` so 0° sits centered
+///   with readable ticks instead of amplifying `1e-14°` numerical noise.
+/// - Small real variations (`1e-9° <= max_abs < 0.5°`): symmetric padded bounds `±(max_abs * 1.15)` so
+///   real small-amplitude ripples remain clearly readable at their true magnitude.
+/// - Normal angles (`max_abs >= 0.5°`): padded bounds covering `[min_v, max_v]` and `0.0`.
+fn compute_rpy_y_bounds(rpy_buf: &[VecDeque<f64>; 3]) -> (f64, f64) {
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    let mut max_abs = 0.0_f64;
+    for ch in rpy_buf {
+        for &v in ch {
+            if v.is_finite() {
+                min_v = min_v.min(v);
+                max_v = max_v.max(v);
+                max_abs = max_abs.max(v.abs());
+            }
+        }
+    }
+    if !min_v.is_finite() || max_abs < 1e-9 {
+        (-1.0, 1.0)
+    } else if max_abs < 0.5 {
+        let half = max_abs * 1.15;
+        (-half, half)
+    } else {
+        let lo = min_v.min(0.0);
+        let hi = max_v.max(0.0);
+        let pad = ((hi - lo) * 0.12).max(0.25);
+        (lo - pad, hi + pad)
+    }
+}
+
+/// Compute clean auto-fit Y bounds `(y_min, y_max)` for the Position NED & AGL (m) plot.
+fn compute_pos_y_bounds(pos_buf: &[VecDeque<f64>; 3]) -> (f64, f64) {
+    let mut min_v = f64::INFINITY;
+    let mut max_v = f64::NEG_INFINITY;
+    for ch in pos_buf {
+        for &v in ch {
+            if v.is_finite() {
+                min_v = min_v.min(v);
+                max_v = max_v.max(v);
+            }
+        }
+    }
+    if !min_v.is_finite() {
+        (-0.5, 1.5)
+    } else if (max_v - min_v) < 0.1 {
+        let mid = 0.5 * (min_v + max_v);
+        (mid - 0.5, mid + 0.5)
+    } else {
+        let pad = ((max_v - min_v) * 0.12).max(0.1);
+        (min_v - pad, max_v + pad)
+    }
+}
+
+fn render_inline_legend_row(ui: &mut egui::Ui, items: &[(&str, Color32, String)]) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        for (name, col, val_txt) in items {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(8.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.5, *col);
+                ui.label(RichText::new(*name).size(12.0).color(C_TEXT));
+                ui.label(RichText::new(val_txt).monospace().size(11.5).color(C_MUTED));
+            });
+        }
+    });
 }
 
 fn flat_button(ui: &mut egui::Ui, text: &str, active: bool) -> egui::Response {
@@ -2195,32 +2376,90 @@ impl eframe::App for HeavenJoApp {
                                 let mut open_plots = true;
                                 section_header(ui, &mut open_plots, lang.t("遥测曲线", "Telemetry"), |_| {});
                                 egui::Frame::none().inner_margin(Margin::symmetric(12.0, 10.0)).show(ui, |ui| {
-                                    ui.spacing_mut().item_spacing.y = 8.0;
+                                    ui.spacing_mut().item_spacing.y = 6.0;
+                                    let col_n = Color32::from_rgb(224, 108, 117);
+                                    let col_e = Color32::from_rgb(152, 195, 121);
+                                    let col_agl = Color32::from_rgb(97, 175, 239);
+                                    let last_n = self.pos_buf[0].back().copied().unwrap_or(0.0);
+                                    let last_e = self.pos_buf[1].back().copied().unwrap_or(0.0);
+                                    let last_agl = self.pos_buf[2].back().copied().unwrap_or(0.0);
+
                                     ui.label(RichText::new(lang.t("位置 NED & 净高 AGL (m)", "Position NED & AGL (m)")).size(13.0).color(C_MUTED));
+                                    render_inline_legend_row(
+                                        ui,
+                                        &[
+                                            ("N", col_n, format!("{last_n:+.2}m")),
+                                            ("E", col_e, format!("{last_e:+.2}m")),
+                                            ("AGL", col_agl, format!("{last_agl:.2}m")),
+                                        ],
+                                    );
+                                    let (pos_ymin, pos_ymax) = compute_pos_y_bounds(&self.pos_buf);
                                     Plot::new("plot_pos")
-                                        .height(185.0)
-                                        .legend(Legend::default())
+                                        .height(175.0)
+                                        .include_y(pos_ymin)
+                                        .include_y(pos_ymax)
+                                        .y_axis_min_width(50.0)
+                                        .y_grid_spacer(uniform_grid_spacer(nice_125_y_grid_spacer))
+                                        .x_grid_spacer(uniform_grid_spacer(nice_125_x_grid_spacer))
+                                        .y_axis_formatter(format_meters_tick)
+                                        .x_axis_formatter(format_time_s_tick)
+                                        .label_formatter(|name, val| {
+                                            if name.is_empty() {
+                                                format!("t = {:.2} s\n{:.2} m", val.x, val.y)
+                                            } else {
+                                                format!("{name}: {:+.2} m\nt = {:.2} s", val.y, val.x)
+                                            }
+                                        })
                                         .show(ui, |pui| {
                                             let pn: PlotPoints = self.t_buf.iter().zip(self.pos_buf[0].iter()).map(|(&t, &v)| [t, v]).collect();
                                             let pe: PlotPoints = self.t_buf.iter().zip(self.pos_buf[1].iter()).map(|(&t, &v)| [t, v]).collect();
                                             let alt: PlotPoints = self.t_buf.iter().zip(self.pos_buf[2].iter()).map(|(&t, &v)| [t, v]).collect();
-                                            pui.line(Line::new(pn).name("N").color(Color32::from_rgb(224, 108, 117)));
-                                            pui.line(Line::new(pe).name("E").color(Color32::from_rgb(152, 195, 121)));
-                                            pui.line(Line::new(alt).name("AGL").color(Color32::from_rgb(97, 175, 239)));
+                                            pui.line(Line::new(pn).name("N").color(col_n));
+                                            pui.line(Line::new(pe).name("E").color(col_e));
+                                            pui.line(Line::new(alt).name("AGL").color(col_agl));
                                         });
 
-                                    ui.add_space(4.0);
-                                    ui.label(RichText::new(lang.t("姿态 RPY (°)", "Attitude RPY (deg)")).size(13.0).color(C_MUTED));
+                                    ui.add_space(6.0);
+                                    let col_roll = Color32::from_rgb(224, 108, 117);
+                                    let col_pitch = Color32::from_rgb(229, 192, 123);
+                                    let col_yaw = Color32::from_rgb(198, 120, 221);
+                                    let last_r = self.rpy_buf[0].back().copied().unwrap_or(0.0);
+                                    let last_p = self.rpy_buf[1].back().copied().unwrap_or(0.0);
+                                    let last_y = self.rpy_buf[2].back().copied().unwrap_or(0.0);
+
+                                    ui.label(RichText::new(lang.t("姿态 RPY (°)", "Attitude RPY (°)")).size(13.0).color(C_MUTED));
+                                    render_inline_legend_row(
+                                        ui,
+                                        &[
+                                            ("Roll", col_roll, format_angle_deg_value(last_r)),
+                                            ("Pitch", col_pitch, format_angle_deg_value(last_p)),
+                                            ("Yaw", col_yaw, format_angle_deg_value(last_y)),
+                                        ],
+                                    );
+                                    let (rpy_ymin, rpy_ymax) = compute_rpy_y_bounds(&self.rpy_buf);
                                     Plot::new("plot_att")
-                                        .height(185.0)
-                                        .legend(Legend::default())
+                                        .height(175.0)
+                                        .include_y(rpy_ymin)
+                                        .include_y(rpy_ymax)
+                                        .y_axis_min_width(50.0)
+                                        .y_grid_spacer(uniform_grid_spacer(nice_125_y_grid_spacer))
+                                        .x_grid_spacer(uniform_grid_spacer(nice_125_x_grid_spacer))
+                                        .y_axis_formatter(format_angle_deg_tick)
+                                        .x_axis_formatter(format_time_s_tick)
+                                        .label_formatter(|name, val| {
+                                            if name.is_empty() {
+                                                format!("t = {:.2} s\n{}", val.x, format_angle_deg_value(val.y))
+                                            } else {
+                                                format!("{name}: {}\nt = {:.2} s", format_angle_deg_value(val.y), val.x)
+                                            }
+                                        })
                                         .show(ui, |pui| {
                                             let rl: PlotPoints = self.t_buf.iter().zip(self.rpy_buf[0].iter()).map(|(&t, &v)| [t, v]).collect();
                                             let pt: PlotPoints = self.t_buf.iter().zip(self.rpy_buf[1].iter()).map(|(&t, &v)| [t, v]).collect();
                                             let yw: PlotPoints = self.t_buf.iter().zip(self.rpy_buf[2].iter()).map(|(&t, &v)| [t, v]).collect();
-                                            pui.line(Line::new(rl).name("Roll").color(Color32::from_rgb(224, 108, 117)));
-                                            pui.line(Line::new(pt).name("Pitch").color(Color32::from_rgb(229, 192, 123)));
-                                            pui.line(Line::new(yw).name("Yaw").color(Color32::from_rgb(198, 120, 221)));
+                                            pui.line(Line::new(rl).name("Roll").color(col_roll));
+                                            pui.line(Line::new(pt).name("Pitch").color(col_pitch));
+                                            pui.line(Line::new(yw).name("Yaw").color(col_yaw));
                                         });
                                 });
 
@@ -2532,4 +2771,93 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native("HeavenJo", options, Box::new(|cc| Ok(Box::new(HeavenJoApp::new(cc)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_mark(value: f64, step_size: f64) -> GridMark {
+        GridMark { value, step_size }
+    }
+
+    #[test]
+    fn test_rpy_tick_formatter_zero_small_and_normal_scales() {
+        // Zero must always render cleanly as "0°" (never "-0°" or "0.00000000000000")
+        assert_eq!(format_angle_deg_tick(mk_mark(0.0, 1e-14), &(-1e-13..=1e-13)), "0°");
+        assert_eq!(format_angle_deg_tick(mk_mark(-0.0, 0.5), &(-1.0..=1.0)), "0°");
+        assert_eq!(format_angle_deg_tick(mk_mark(1e-15, 0.1), &(-1.0..=1.0)), "0°");
+
+        // Tiny real non-zero scale uses compact scientific notation with distinct ticks
+        let t_neg = format_angle_deg_tick(mk_mark(-2.0e-4, 2.0e-4), &(-5.0e-4..=5.0e-4));
+        let t_zero = format_angle_deg_tick(mk_mark(0.0, 2.0e-4), &(-5.0e-4..=5.0e-4));
+        let t_pos = format_angle_deg_tick(mk_mark(2.0e-4, 2.0e-4), &(-5.0e-4..=5.0e-4));
+        assert_eq!(t_zero, "0°");
+        assert_ne!(t_neg, t_zero);
+        assert_ne!(t_pos, t_zero);
+        assert!(t_neg.contains("e-4") && t_pos.contains("e-4"));
+        assert!(t_neg.len() <= 12 && t_pos.len() <= 12);
+
+        // Small decimal, half-step, and normal angles are exact, distinct, and carry unit
+        assert_eq!(format_angle_deg_tick(mk_mark(0.05, 0.05), &(-0.1..=0.1)), "0.05°");
+        assert_eq!(format_angle_deg_tick(mk_mark(0.025, 0.025), &(-0.06..=0.06)), "0.025°");
+        assert_eq!(format_angle_deg_tick(mk_mark(-0.5, 0.5), &(-1.0..=1.0)), "-0.5°");
+        assert_eq!(format_angle_deg_tick(mk_mark(15.0, 5.0), &(-20.0..=20.0)), "15°");
+        assert_eq!(format_time_s_tick(mk_mark(2.5, 2.5), &(0.0..=10.0)), "2.5s");
+
+        // 1-2-5 grid spacer always places non-zero labeled ticks inside small spans like [-0.057, +0.057]
+        let steps = nice_125_y_grid_spacer(GridInput {
+            bounds: (-0.057, 0.057),
+            base_step_size: 0.001,
+        });
+        assert!((steps[1] - 0.05).abs() < 1e-9 || (steps[1] - 0.02).abs() < 1e-9, "Unexpected step: {:?}", steps);
+        assert!(steps[1] < 0.057, "Major tick step must fit inside [-0.057, +0.057]: {:?}", steps);
+    }
+
+    #[test]
+    fn test_rpy_y_bounds_and_source_data_fidelity() {
+        // 1. All-zero & floating-point noise (< 1e-9 deg) -> clean symmetric [-1°, +1°]
+        let zeros = [
+            VecDeque::from(vec![0.0, 1e-14, -2e-14, 0.0]),
+            VecDeque::from(vec![0.0, -1e-15, 0.0, 1e-15]),
+            VecDeque::from(vec![0.0; 4]),
+        ];
+        assert_eq!(compute_rpy_y_bounds(&zeros), (-1.0, 1.0));
+
+        // 2. Near-zero small real ripple (0.04 deg) -> symmetric padded bounds framing true peak
+        let small = [
+            VecDeque::from(vec![0.0, 0.04, -0.02]),
+            VecDeque::from(vec![0.0, 0.01, -0.01]),
+            VecDeque::from(vec![0.0, 0.0, 0.0]),
+        ];
+        let (lo_s, hi_s) = compute_rpy_y_bounds(&small);
+        assert!(lo_s < -0.04 && hi_s > 0.04 && hi_s < 0.06, "Unexpected small bounds: ({lo_s}, {hi_s})");
+
+        // 3. Real simulated roll maneuver: plotted RPY values match Quad6DoF source telemetry bit-for-bit
+        let spec = AirframeSpec::x500();
+        let mut quad = Quad6DoF::new(spec.clone());
+        let mut ctrl = SoftPX4Controller::new(&spec);
+        quad.reset([0.0, 0.0, -1.5], [0.0; 3], [1.0, 0.0, 0.0, 0.0], true, true);
+        ctrl.reset(0.0);
+        let mut rpy_buf = [VecDeque::new(), VecDeque::new(), VecDeque::new()];
+        let mut src_peak_roll = 0.0_f64;
+        let act = [spec.hover_thrust_norm(), 12.0_f64.to_radians(), 0.0, 0.0, f64::NAN];
+        for i in 0..250 {
+            let u = ctrl.compute_motor_commands(&quad.state, act, ControlMode::Attitude, 0.004);
+            quad.step(u, 0.004);
+            if i % 12 == 0 {
+                let rpy = quad.state.euler_rpy();
+                let r_deg = rpy[0].to_degrees();
+                src_peak_roll = src_peak_roll.max(r_deg.abs());
+                rpy_buf[0].push_back(r_deg);
+                rpy_buf[1].push_back(rpy[1].to_degrees());
+                rpy_buf[2].push_back(rpy[2].to_degrees());
+            }
+        }
+        let plotted_peak_roll = rpy_buf[0].iter().copied().map(f64::abs).fold(0.0_f64, f64::max);
+        assert!((plotted_peak_roll - src_peak_roll).abs() < 1e-12);
+        assert!(plotted_peak_roll > 8.0, "Expected >8 deg roll response, got {plotted_peak_roll}");
+        let (lo_n, hi_n) = compute_rpy_y_bounds(&rpy_buf);
+        assert!(lo_n <= 0.0 && hi_n >= plotted_peak_roll, "Bounds ({lo_n}, {hi_n}) failed to frame peak {plotted_peak_roll}");
+    }
 }

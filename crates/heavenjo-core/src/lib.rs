@@ -25,7 +25,7 @@ pub use thrust_mapper::{
 };
 pub use vec_env::{
     cpu_parallel_threads, BatchQuadSim, EnvSlot, FLAG_ACCEL_SAT, FLAG_ARMED, FLAG_CRASHED,
-    FLAG_GYRO_SAT, FLAG_ON_GROUND, MAX_DELAY_STEPS,
+    FLAG_GYRO_SAT, FLAG_ON_GROUND,
 };
 
 #[cfg(test)]

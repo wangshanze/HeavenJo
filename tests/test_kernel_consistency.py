@@ -282,3 +282,143 @@ def test_extreme_touchdown_true_vs_saturated_sensor_separation() -> None:
     assert peak_true_g > 16.0
     assert saw_sat is True
     assert peak_sens_g <= 16.01
+
+
+@pytest.mark.parametrize("num_envs", [2, 32])
+def test_p0_action_delay_reset_partial_reset_and_mode_switch(num_envs: int) -> None:
+    """P0 regression (serial N=2 & Rayon N=32): no command impulse on reset, partial reset, or POS->CTBR switch."""
+    cfg = DomainRandConfig(enabled=True, action_delay_steps_range=(2, 2))
+
+    # 1. Hover under CTBR with action_delay=2 across reset_all and partial reset_indices
+    env_d = HeavenJoVecEnv(num_envs, airframe="x500", control_mode="ctbr", domain_rand=cfg, seed=7)
+    env_0 = HeavenJoVecEnv(num_envs, airframe="x500", control_mode="ctbr", seed=7)
+    hover_ctbr = np.tile([GRAVITY, 0.0, 0.0, 0.0], (num_envs, 1))
+    env_d.reset_all(pos_ned=[0.0, 0.0, -1.5], hover_init=True)
+    env_0.reset_all(pos_ned=[0.0, 0.0, -1.5], hover_init=True)
+
+    for step in range(5):
+        if step == 2:
+            env_d.reset_indices([0])
+            env_0.reset_indices([0])
+        rd = env_d.step_batch(hover_ctbr, copy=True)
+        r0 = env_0.step_batch(hover_ctbr, copy=True)
+        assert np.allclose(rd.ground_truth, r0.ground_truth, atol=1e-9), (
+            f"N={num_envs} step={step}: delayed CTBR hover diverged from zero-delay control"
+        )
+
+    # 2. Non-zero CTBR step takes effect at exact step (delay + 1 = 3), and untouched sibling env matches control
+    step_cmd = np.tile([GRAVITY, 0.5, 0.0, 0.0], (num_envs, 1))
+    env_step = HeavenJoVecEnv(num_envs, airframe="x500", control_mode="ctbr", domain_rand=cfg, seed=9)
+    env_step.reset_all(pos_ned=[0.0, 0.0, -1.5], hover_init=True)
+    for s in range(1, 5):
+        if s == 2:
+            env_step.reset_indices([0])
+        res = env_step.step_batch(step_cmd, copy=True)
+        # Env (num_envs - 1) was never reset: step 1 & 2 stay hover, step 3 activates roll rate
+        wx_unreset = abs(float(res.ground_truth[-1, 10]))
+        if s <= 2:
+            assert wx_unreset < 1e-6, f"N={num_envs} step={s}: command activated early wx={wx_unreset}"
+        else:
+            assert wx_unreset > 0.05, f"N={num_envs} step={s}: delayed command did not activate wx={wx_unreset}"
+        # Env 0 was reset right before step 2 -> its command activates at step 4
+        wx_reset = abs(float(res.ground_truth[0, 10]))
+        if s <= 3:
+            assert wx_reset < 1e-6, f"N={num_envs} step={s}: reset env 0 activated early wx={wx_reset}"
+        else:
+            assert wx_reset > 0.05, f"N={num_envs} step={s}: reset env 0 did not activate at step 4"
+
+    # 3. Runtime mode switch POS -> CTBR with delay=2 must not inject mode-mixing impulse
+    env_sw = HeavenJoVecEnv(num_envs, airframe="x500", control_mode="position", domain_rand=cfg, seed=13)
+    env_sw.reset_all(pos_ned=[0.0, 0.0, -1.5], hover_init=True)
+    pos_hover = np.tile([0.0, 0.0, -1.5, 0.0], (num_envs, 1))
+    for _ in range(4):
+        env_sw.step_batch(pos_hover, mode="position", copy=True)
+    for s in range(4):
+        res = env_sw.step_batch(hover_ctbr, mode="ctbr", copy=True)
+        assert np.max(np.abs(res.ground_truth[:, 9])) < 1e-6, f"N={num_envs} POS->CTBR vz impulse at step {s}"
+        assert np.max(np.abs(res.ground_truth[:, 11])) < 1e-6, f"N={num_envs} POS->CTBR wy impulse at step {s}"
+
+
+@pytest.mark.parametrize("num_envs", [2, 32])
+@pytest.mark.parametrize("delay_steps", [0, 1, 16, 20])
+def test_p0_exact_delay_no_truncation_and_imu_alignment(num_envs: int, delay_steps: int) -> None:
+    """P0 regression (serial N=2 & Rayon N=32): exact 0/1/16/20-step action & obs delays and aligned IMU/flags."""
+    # 1. Action delay exactness
+    cfg_act = DomainRandConfig(enabled=True, action_delay_steps_range=(delay_steps, delay_steps))
+    vec_act = HeavenJoVecEnv(num_envs, airframe="x500", control_mode="ctbr", domain_rand=cfg_act, seed=31)
+    vec_act.reset_all(pos_ned=[0.0, 0.0, -1.5], hover_init=True)
+    assert all(p["action_delay_steps"] == delay_steps for p in vec_act.get_env_params())
+
+    roll_cmd = np.tile([GRAVITY, 0.5, 0.0, 0.0], (num_envs, 1))
+    first_gt_step = None
+    for s in range(1, delay_steps + 5):
+        res = vec_act.step_batch(roll_cmd, copy=True)
+        if first_gt_step is None and np.all(np.abs(res.ground_truth[:, 10]) > 1e-6):
+            first_gt_step = s
+    assert first_gt_step == delay_steps + 1, (
+        f"N={num_envs} action_delay={delay_steps}: expected activation at step {delay_steps + 1}, got {first_gt_step}"
+    )
+
+    # 2. Observation delay exactness + IMU gyro alignment on step_batch and get_states
+    cfg_obs = DomainRandConfig(enabled=True, obs_delay_steps_range=(delay_steps, delay_steps))
+    vec_obs = HeavenJoVecEnv(num_envs, airframe="x500", control_mode="ctbr", domain_rand=cfg_obs, seed=37)
+    vec_obs.reset_all(pos_ned=[0.0, 0.0, -1.5], hover_init=True)
+    assert all(p["obs_delay_steps"] == delay_steps for p in vec_obs.get_env_params())
+
+    first_obs_step = None
+    first_imu_step = None
+    for s in range(1, delay_steps + 5):
+        res = vec_obs.step_batch(roll_cmd, copy=True)
+        assert np.allclose(res.observations[:, 10:13], res.imu[:, 3:6], atol=1e-12), (
+            f"N={num_envs} obs_delay={delay_steps} step={s}: obs gyro != imu gyro"
+        )
+        if first_obs_step is None and np.all(np.abs(res.observations[:, 10]) > 1e-6):
+            first_obs_step = s
+        if first_imu_step is None and np.all(np.abs(res.imu[:, 3]) > 1e-6):
+            first_imu_step = s
+    assert first_obs_step == delay_steps + 1
+    assert first_imu_step == delay_steps + 1
+
+    snap = vec_obs.get_states()
+    assert np.allclose(snap.observations[:, 10:13], snap.imu[:, 3:6], atol=1e-12)
+
+
+@pytest.mark.parametrize("num_envs", [2, 32])
+def test_p0_delayed_imu_saturation_flag_alignment(num_envs: int) -> None:
+    """P0 regression: accel_saturated flag & clipped IMU arrive at exact obs_delay after ground-truth crash."""
+    obs_delay = 5
+    scfg = SensorNoiseConfig(enabled=False, clip_imu=True)
+    cfg = DomainRandConfig(enabled=True, obs_delay_steps_range=(obs_delay, obs_delay))
+    vec = HeavenJoVecEnv(
+        num_envs,
+        airframe="x500",
+        control_mode="motor",
+        physics_hz=250,
+        control_hz=250,  # 1 substep per control step for exact single-tick impact tracking
+        sensor_cfg=scfg,
+        domain_rand=cfg,
+        seed=41,
+    )
+    spec = get_airframe_spec("x500")
+    vec.reset_all(
+        pos_ned=[0.0, 0.0, -spec.landing_gear_height - 0.8],
+        hover_init=False,
+        armed=False,
+    )
+    zero_act = np.zeros((num_envs, 4), dtype=np.float64)
+    first_crash_step = None
+    first_sat_step = None
+    for s in range(1, 250):
+        res = vec.step_batch(zero_act, copy=True)
+        if first_crash_step is None and np.all(res.crashed):
+            first_crash_step = s
+        if first_sat_step is None and np.all(res.accel_saturated):
+            first_sat_step = s
+            # At the exact step accel_saturated arrives, delayed IMU norm must be at clip boundary (~16g)
+            assert np.all(np.max(np.abs(res.imu[:, 0:3]), axis=1) >= 15.9 * GRAVITY)
+            break
+    assert first_crash_step is not None
+    assert first_sat_step is not None
+    assert first_sat_step >= first_crash_step + obs_delay, (
+        f"N={num_envs}: accel_saturated arrived at step {first_sat_step}, before crash({first_crash_step})+delay({obs_delay})"
+    )
