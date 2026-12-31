@@ -1141,9 +1141,6 @@ impl PX4HilBridge {
     where
         F: Fn(String, bool) + Send + Sync + 'static,
     {
-        let cal = spec.hover_calibration(None);
-        let thr_mdl_fac = spec.thr_mdl_fac.clamp(0.0, 1.0);
-        let hover_thr = cal.hover_thrust_norm.clamp(0.15, 0.85);
         let tcp_port = 4560 + instance_id;
         let dir = px4_dir_wsl.trim();
 
@@ -1155,65 +1152,24 @@ impl PX4HilBridge {
         let pidfile_wsl = format!("/tmp/heavenjo_px4_{token}.pid");
         let workdir_wsl = format!("/tmp/heavenjo_px4_work_{token}");
 
-        let mut rotor_env = String::new();
-        for (i, r) in spec.rotors.iter().enumerate() {
-            let func_idx = i + 1;
-            let func_val = 101 + i;
-            rotor_env.push_str(&format!(
-                "export PX4_PARAM_CA_ROTOR{i}_PX={:.5}\n\
-                 export PX4_PARAM_CA_ROTOR{i}_PY={:.5}\n\
-                 export PX4_PARAM_CA_ROTOR{i}_KM={:.5}\n\
-                 export PX4_PARAM_PWM_MAIN_FUNC{func_idx}={func_val}\n",
-                r.pos_frd[0], r.pos_frd[1], r.ca_km
-            ));
+        let id = &spec.px4_airframe_id;
+        let (number,model) = id.split_once('_').ok_or("Missing PX4 startup file")?;
+        if !number.bytes().all(|b|b.is_ascii_digit()) || !model.bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-') {
+            return Err("Invalid PX4 startup ID".into());
         }
-        let g = &spec.gains;
-        let gains_env = format!(
-            "export PX4_PARAM_MAV_TYPE={mav_type}\n\
-             export PX4_PARAM_BAT1_N_CELLS={cells}\n\
-             export PX4_PARAM_MC_ROLL_P={:.4}\n\
-             export PX4_PARAM_MC_PITCH_P={:.4}\n\
-             export PX4_PARAM_MC_YAW_P={:.4}\n\
-             export PX4_PARAM_MC_ROLLRATE_P={:.4}\n\
-             export PX4_PARAM_MC_ROLLRATE_I={:.4}\n\
-             export PX4_PARAM_MC_ROLLRATE_D={:.5}\n\
-             export PX4_PARAM_MC_PITCHRATE_P={:.4}\n\
-             export PX4_PARAM_MC_PITCHRATE_I={:.4}\n\
-             export PX4_PARAM_MC_PITCHRATE_D={:.5}\n\
-             export PX4_PARAM_MC_YAWRATE_P={:.4}\n\
-             export PX4_PARAM_MC_YAWRATE_I={:.4}\n\
-             export PX4_PARAM_MC_ROLLRATE_MAX={:.1}\n\
-             export PX4_PARAM_MC_PITCHRATE_MAX={:.1}\n\
-             export PX4_PARAM_MC_YAWRATE_MAX={:.1}\n\
-             export PX4_PARAM_MPC_XY_VEL_MAX={:.2}\n\
-             export PX4_PARAM_MPC_XY_VEL_P_ACC={:.3}\n\
-             export PX4_PARAM_MPC_XY_VEL_I_ACC={:.3}\n\
-             export PX4_PARAM_MPC_Z_VEL_P_ACC={:.3}\n\
-             export PX4_PARAM_MPC_Z_VEL_I_ACC={:.3}\n\
-             export PX4_PARAM_MPC_THR_MIN={:.3}\n",
-            g.mc_roll_p,
-            g.mc_pitch_p,
-            g.mc_yaw_p,
-            g.mc_rollrate_p,
-            g.mc_rollrate_i,
-            g.mc_rollrate_d,
-            g.mc_pitchrate_p,
-            g.mc_pitchrate_i,
-            g.mc_pitchrate_d,
-            g.mc_yawrate_p,
-            g.mc_yawrate_i,
-            g.mc_rollrate_max_deg,
-            g.mc_pitchrate_max_deg,
-            g.mc_yawrate_max_deg,
-            g.mpc_xy_vel_max,
-            g.mpc_xy_vel_p_acc,
-            g.mpc_xy_vel_i_acc,
-            g.mpc_z_vel_p_acc,
-            g.mpc_z_vel_i_acc,
-            g.mpc_thr_min,
-            mav_type = spec.mav_type(),
-            cells = spec.battery.cells,
-        );
+        let mut transport = String::new();
+        if spec.provider=="gz" {
+            transport.push_str("export PX4_PARAM_SIM_GZ_EN=0\n");
+            for i in 1..=spec.num_rotors() {
+                transport.push_str(&format!("export PX4_PARAM_PWM_MAIN_FUNC{i}={}\n",100+i));
+            }
+        }
+        let config = if spec.provider=="hardware" {
+            // Install the hardware script in a private ROMFS copy only.
+            format!(r#"cp -rL "$ROMFS" "$HEAVENJO_WORKDIR/romfs" || exit 3
+ROMFS="$HEAVENJO_WORKDIR/romfs"
+cp "$PX4_ROOT/ROMFS/px4fmu_common/init.d/airframes/{id}" "$ROMFS/init.d-posix/airframes/{id}" || exit 3"#)
+        } else { String::new() };
         // Notice: ZERO `pkill`! Launches in its own session/process group via `setsid` and records its exact PID.
         let script = format!(
             "PX4_ROOT=$(cd {dir} 2>/dev/null && pwd)\n\
@@ -1232,19 +1188,18 @@ impl PX4HilBridge {
              export HEAVENJO_PIDFILE=\"{pidfile_wsl}\"\n\
              export HEAVENJO_WORKDIR=\"{workdir_wsl}\"\n\
              export HEAVENJO_INST=\"{instance_id}\"\n\
-             export HEAVENJO_BANNER=\"[HeavenJo] Starting PX4 SITL ({airframe} inst={instance_id} MODE=$NET_MODE SIM_HOST=$SIM_HOST THR_MDL_FAC={thr_mdl_fac:.2} MPC_THR_HOVER={hover_thr:.4})\"\n\
-             export PX4_SIM_MODEL=none_iris\n\
+             export HEAVENJO_BANNER=\"[HeavenJo] Starting PX4 SITL ({airframe} inst={instance_id} MODE=$NET_MODE SIM_HOST=$SIM_HOST SYS_AUTOSTART={number})\"\n\
+             export PX4_SIM_MODEL={model}\n\
+             export PX4_SIMULATOR=heavenjo\n\
              export PX4_SIM_HOSTNAME=\"$SIM_HOST\"\n\
-             export PX4_PARAM_THR_MDL_FAC={thr_mdl_fac:.4}\n\
-             export PX4_PARAM_MPC_THR_HOVER={hover_thr:.4}\n\
-             export PX4_PARAM_CA_ROTOR_COUNT={n_rot}\n\
-             {rotor_env}\
-             {gains_env}\
-             export PX4_PARAM_COM_SPOOLUP_TIME=0.4\n\
-             export PX4_PARAM_MPC_TKO_RAMP_T=0.3\n\
-             exec setsid bash -c 'echo $$ > \"$HEAVENJO_PIDFILE\"; echo \"HEAVENJO_PX4_PID=$$\"; echo \"$HEAVENJO_BANNER (pid=$$)\"; exec \"$PX4_ROOT/build/px4_sitl_default/bin/px4\" -d \"$PX4_ROOT/build/px4_sitl_default/etc\" -s etc/init.d-posix/rcS -i \"$HEAVENJO_INST\" -w \"$HEAVENJO_WORKDIR\"'\n",
+             ROMFS=\"$PX4_ROOT/build/px4_sitl_default/etc\"\n\
+             {config}\n\
+             test -f \"$ROMFS/init.d-posix/airframes/{id}\" || exit 3\n\
+             export ROMFS\n\
+             {transport}\
+             exec setsid bash -c 'echo $$ > \"$HEAVENJO_PIDFILE\"; echo \"HEAVENJO_PX4_PID=$$\"; echo \"$HEAVENJO_BANNER (pid=$$)\"; exec \"$PX4_ROOT/build/px4_sitl_default/bin/px4\" -d \"$ROMFS\" -s etc/init.d-posix/rcS -i \"$HEAVENJO_INST\" -w \"$HEAVENJO_WORKDIR\"'\n",
             airframe = spec.name,
-            n_rot = spec.num_rotors(),
+
         );
         let cmd_arg = wsl_run_script_arg(&script);
         match wsl_command()
@@ -1293,7 +1248,7 @@ impl PX4HilBridge {
                 Ok((
                     proc_handle,
                     format!(
-                        "WSL2 PX4 SITL launched ({}, inst={}, THR_MDL_FAC={thr_mdl_fac:.2}, MPC_THR_HOVER={hover_thr:.4} -> :{tcp_port})",
+                        "WSL2 PX4 SITL launched ({}, inst={}, SYS_AUTOSTART={number} -> :{tcp_port})",
                         spec.name, instance_id
                     ),
                 ))

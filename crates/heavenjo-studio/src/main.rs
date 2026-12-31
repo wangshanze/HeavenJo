@@ -27,7 +27,7 @@ use egui_plot::{uniform_grid_spacer, GridInput, GridMark, Line, Plot, PlotPoints
 use heavenjo_core::frames::{ned_to_mujoco_pos, GRAVITY};
 use heavenjo_core::{
     AirframeSpec, ControlMode, FlightFsm, OwnedWslPx4Process, PX4HilBridge, Quad6DoF, QuadState,
-    SoftPX4Controller, VirtualPX4Server, BUILTIN_AIRFRAME_NAMES, MAX_ROTORS,
+    SoftPX4Controller, VirtualPX4Server, MAX_ROTORS,
 };
 use heavenjo_sim::composer::{detect_xml_kind, XmlKind};
 use heavenjo_sim::MujocoSim;
@@ -548,6 +548,7 @@ struct HeavenJoApp {
     demo_last_line: Arc<Mutex<String>>,
     app_logs: Arc<Mutex<VecDeque<LogEntry>>>,
     status_msg: String,
+    profile_editor: Option<String>,
 
     // Flight control state
     running: bool,
@@ -657,6 +658,7 @@ impl HeavenJoApp {
             demo_last_line: Arc::new(Mutex::new(String::new())),
             app_logs,
             status_msg,
+            profile_editor: None,
             running: true,
             speed_mult: 1,
             control_mode: ControlMode::Position,
@@ -1848,8 +1850,8 @@ impl HeavenJoApp {
                         } else if probe_raw.contains("DIR_NO_BUILD") {
                             (
                                 lang.t(
-                                    "⚠ 找到 PX4 目录，但尚未编译：请在 WSL2 运行 make px4_sitl_default none_iris",
-                                    "⚠ PX4 dir found, build first: make px4_sitl_default none_iris",
+                                    "⚠ 找到 PX4 目录，但尚未编译：请在 WSL2 运行 make px4_sitl_default",
+                                    "⚠ PX4 dir found, build first: make px4_sitl_default",
                                 )
                                 .to_string(),
                                 C_WARN,
@@ -1995,7 +1997,37 @@ impl eframe::App for HeavenJoApp {
         self.last_wall = now;
         self.fps_ema = 0.90 * self.fps_ema + 0.10 * (1.0 / dt_wall);
 
-        self.handle_keyboard_flight(ctx, dt_wall);
+        if let Some(mut raw)=self.profile_editor.take() {
+            let mut open=true;
+            let mut done=false;
+            egui::Window::new(self.lang.t("自定义多旋翼", "Custom multirotor"))
+                .open(&mut open).default_width(510.).show(ctx,|ui|{
+                ui.label(self.lang.t("输入 ID、质量、惯量、旋翼和增益 (SI, FRD)", "Edit the new ID, mass, inertia, rotors, propulsion and gains. SI units, FRD."));
+                ui.label(self.lang.t("自动生成外观, 无 PX4 启动脚本","Generated geometry. No native PX4 startup for a custom profile."));
+                egui::ScrollArea::vertical().max_height(370.).show(ui,|ui|{
+                    ui.add(egui::TextEdit::multiline(&mut raw).code_editor().desired_width(f32::INFINITY));
+                });
+                match serde_json::from_str::<AirframeSpec>(&raw).map_err(|e|e.to_string())
+                    .and_then(|p|p.validate().map(|_|p)) {
+                    Err(e)=>{ui.colored_label(egui::Color32::LIGHT_RED,e);}
+                    Ok(mut profile)=>{
+                        ui.label(format!("{} motors   Hover {:.4}",profile.num_rotors(),profile.hover_thrust_norm()));
+                        if ui.button(self.lang.t("保存并加载","Save and load")).clicked(){
+                            profile.provider="local".into();
+                            profile.px4_airframe_id="custom".into();
+                            profile.firmware_hover=None;
+                            match profile.register(){
+                                Ok(())=>{self.airframe=profile.name;self.reload_sim();done=true;}
+                                Err(e)=>self.status_msg=e,
+                            }
+                        }
+                    }
+                }
+            });
+            if open && !done {self.profile_editor=Some(raw);}
+        } else {
+            self.handle_keyboard_flight(ctx, dt_wall);
+        }
         self.step_simulation(dt_wall);
 
         // Surface live demo script progress directly in the bottom status bar!
@@ -2083,14 +2115,23 @@ impl eframe::App for HeavenJoApp {
                         .width(114.0)
                         .selected_text(RichText::new(af_label).monospace().size(13.0))
                         .show_ui(ui, |ui| {
-                            for af in BUILTIN_AIRFRAME_NAMES {
-                                if ui.selectable_label(self.airframe == af, af).clicked() {
+                            for af in AirframeSpec::names() {
+                                if ui.selectable_label(self.airframe == af, &af).clicked() {
                                     self.airframe = af.to_string();
                                     reload = true;
                                 }
                             }
                         });
 
+                    if flat_button(ui, lang.t("新机型", "New model"), false).clicked() {
+                        let mut profile=self.spec.clone();
+                        profile.provenance=serde_json::json!({"template":self.spec.name, "source":"Studio", "visual_source":"procedural"});
+                        profile.name="custom_quad".to_string();
+                        profile.provider="local".into();
+                        profile.px4_airframe_id="custom".into();
+                        profile.firmware_hover=None;
+                        self.profile_editor=serde_json::to_string_pretty(&profile).ok();
+                    }
                     let sc_label = short_name(&self.scene);
                     egui::ComboBox::from_id_salt("sc_cmb")
                         .width(168.0)

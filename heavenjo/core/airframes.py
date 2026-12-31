@@ -31,6 +31,7 @@ class RotorSpec:
     pos_frd: Tuple[float, float, float]
     spin_dir: int
     ca_km: float
+    allocation: Optional[Tuple[float, float]] = None
 
 
 @dataclass
@@ -207,6 +208,11 @@ class AirframeSpec:
     linear_drag_coeff: Tuple[float, float, float] = (0.05, 0.05, 0.08)
     quad_drag_coeff: Tuple[float, float, float] = (0.02, 0.02, 0.04)
     collision_radius: float = 0.34
+    input_scaling: Optional[float] = None
+    classic: bool = False
+    provenance: dict = field(default_factory=dict)
+    provider: str = "local"
+    firmware_hover: Optional[float] = None
     collision_half_height: float = 0.14
     landing_gear_height: float = 0.08
     rotors: List[RotorSpec] = field(default_factory=list)
@@ -225,6 +231,9 @@ class AirframeSpec:
             {
                 "name": str(self.name),
                 "px4_airframe_id": str(self.px4_airframe_id),
+                "input_scaling": self.input_scaling, "classic": self.classic,
+                "provenance": self.provenance,
+                "provider": self.provider, "firmware_hover": self.firmware_hover,
                 "mass": float(self.mass),
                 "inertia_diag": [float(x) for x in self.inertia_diag],
                 "motor_constant": float(self.motor_constant),
@@ -243,7 +252,7 @@ class AirframeSpec:
                     {
                         "pos_frd": [float(x) for x in r.pos_frd],
                         "spin_dir": float(r.spin_dir),
-                        "ca_km": float(r.ca_km),
+                        "ca_km": float(r.ca_km), "allocation": r.allocation,
                     }
                     for r in self.rotors
                 ],
@@ -269,6 +278,9 @@ class AirframeSpec:
             name=str(d["name"]),
             px4_airframe_id=str(d["px4_airframe_id"]),
             description=description or f"PX4 {d['px4_airframe_id']} (Rust Core canonical spec)",
+            input_scaling=d.get("input_scaling"), classic=d.get("classic", False),
+            provenance=d.get("provenance") or {},
+            provider=d.get("provider", "local"), firmware_hover=d.get("firmware_hover"),
             mass=float(d["mass"]),
             inertia_diag=tuple(float(x) for x in d["inertia_diag"]),
             motor_constant=float(d["motor_constant"]),
@@ -287,7 +299,7 @@ class AirframeSpec:
                 RotorSpec(
                     pos_frd=tuple(float(x) for x in r["pos_frd"]),
                     spin_dir=int(round(float(r["spin_dir"]))),
-                    ca_km=float(r["ca_km"]),
+                    ca_km=float(r["ca_km"]), allocation=r.get("allocation"),
                 )
                 for r in d["rotors"]
             ],
@@ -380,11 +392,8 @@ def make_qav250_spec() -> AirframeSpec:
 
 
 BUILTIN_AIRFRAMES: Dict[str, callable] = {
-    "x500": make_x500_spec,
-    "iris": make_iris_spec,
-    "px4vision": make_px4vision_spec,
-    "typhoon_h480": make_typhoon_h480_spec,
-    "qav250": make_qav250_spec,
+    key: (lambda k=key: AirframeSpec.from_rust_json(rust_core.get_airframe_spec_json(k)))
+    for key in rust_core.list_builtin_airframes()
 }
 
 

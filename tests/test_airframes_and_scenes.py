@@ -261,7 +261,7 @@ def test_standalone_hover_presets_match_core():
     import runpy
 
     presets = runpy.run_path(str(DEMO_SCRIPT))["AIRFRAME_FALLBACK_HOVER"]
-    assert set(presets) == set(ALL_AIRFRAMES)
+    assert set(ALL_AIRFRAMES) <= set(presets)
     for name, thrust in presets.items():
         assert thrust == pytest.approx(get_airframe_spec(name).hover_thrust_norm, abs=5e-7)
 

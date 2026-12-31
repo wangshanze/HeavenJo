@@ -6,9 +6,9 @@
 //!        Required rotor angular speed: `omega_req = sqrt(m * c / (N * k_f))`.
 //!   2. **Motor command (throttle)** `u` in `[0, 1]` (`ControlMode::Motor` / `HIL_ACTUATOR_CONTROLS`):
 //!        Input to `Quad6DoF` motor dynamics:
-//!          `omega_cmd(u, V) = (omega_idle + u * (omega_max - omega_idle)) * s_V`
+//!          `omega_cmd(u, V) = (omega_idle + u * input_scaling) * s_V`
 //!        Exact inverse:
-//!          `u(c, V) = clamp((omega_req(c) / s_V - omega_idle) / (omega_max - omega_idle), 0, 1)`
+//!          `u(c, V) = clamp((omega_req(c) / s_V - omega_idle) / input_scaling, 0, 1)`
 //!   3. **PX4 normalized collective thrust** `T_norm` in `[0, 1]` (`ControlMode::CtbrNorm`,
 //!      `ControlMode::Attitude`, `SET_ATTITUDE_TARGET.thrust`, `MPC_THR_HOVER`):
 //!        Matches `PX4-Autopilot/src/lib/mixer_module/functions/FunctionMotors.hpp` (`THR_MDL_FAC = k`):
@@ -16,14 +16,14 @@
 //!          Inverse:  `u(T_norm; k) = T_norm` if `k == 0`, else
 //!                    `(-(1 - k) + sqrt((1 - k)^2 + 4 * k * T_norm)) / (2 * k)`
 //!
-//! At `k = THR_MDL_FAC = 1.0` (standard across HeavenJo SoftPX4 & WSL2 PX4 SITL):
-//!   - X500: `omega_hover = 769.4324 rad/s`, `u_hover = 0.728744`, `T_hover = 0.531068`
-//!   - Iris: `omega_hover = 802.7460 rad/s`, `u_hover = 0.702746`, `T_hover = 0.493852`
+//! At the pinned X500 and Iris firmware default `THR_MDL_FAC = 0`:
+//!   - X500: `omega_hover = 769.4324 rad/s`, `u_hover = 0.728744`, `T_hover = 0.728744`
+//!   - Iris: `omega_hover = 806.6586 rad/s`, `u_hover = 0.706659`, `T_hover = 0.706659`
 
 use crate::frames::GRAVITY;
 use serde::{Deserialize, Serialize};
 
-/// Default PX4 `THR_MDL_FAC` shared across SoftPX4 and WSL2 PX4 SITL.
+/// Legacy conversion default for callers without a profile. Registered vehicles use their own factor.
 pub const DEFAULT_THR_MDL_FAC: f64 = 1.0;
 
 /// Exact PX4 `FunctionMotors` forward thrust curve: motor command `u` in `[0, 1]` -> normalized thrust `T_norm` in `[0, 1]`.
@@ -334,13 +334,13 @@ mod tests {
         let cal_x = x500.hover_calibration(None);
         assert!((cal_x.hover_rot_velocity - 769.4324).abs() < 1e-3);
         assert!((cal_x.hover_motor_cmd - 0.728744).abs() < 1e-5);
-        assert!((cal_x.hover_thrust_norm - 0.531068).abs() < 1e-5);
+        assert!((cal_x.hover_thrust_norm - 0.728744).abs() < 1e-5);
 
         let iris = AirframeSpec::iris();
         let cal_i = iris.hover_calibration(None);
-        assert!((cal_i.hover_rot_velocity - 802.7460).abs() < 1e-3);
-        assert!((cal_i.hover_motor_cmd - 0.702746).abs() < 1e-5);
-        assert!((cal_i.hover_thrust_norm - 0.493852).abs() < 1e-5);
+        assert!((cal_i.hover_rot_velocity - 806.6586).abs() < 1e-3);
+        assert!((cal_i.hover_motor_cmd - 0.706659).abs() < 1e-5);
+        assert!((cal_i.hover_thrust_norm - 0.706659).abs() < 1e-5);
     }
 
     #[test]

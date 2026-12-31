@@ -6,24 +6,21 @@
 //! - `qav250` (`4052_holybro_qav250`, 4-rotor 250mm agile FPV racing quadrotor)
 
 use crate::frames::{Vec3, GRAVITY};
-use crate::thrust_mapper::{HoverCalibration, ThrustMapper, ThrustMapperConfig, DEFAULT_THR_MDL_FAC};
+use crate::thrust_mapper::{HoverCalibration, ThrustMapper, ThrustMapperConfig};
 use serde::{Deserialize, Serialize};
 
 /// Maximum supported rotor count for zero-allocation stack storage in RK4 & Rayon hot loops.
 pub const MAX_ROTORS: usize = 8;
 
 /// Built-in official PX4 airframe keys in canonical display order.
-pub const BUILTIN_AIRFRAME_NAMES: [&str; 5] = [
-    "x500",
-    "iris",
-    "px4vision",
-    "typhoon_h480",
-    "qav250",
-];
+pub const BUILTIN_AIRFRAME_NAMES: [&str; 5] =
+    ["x500", "iris", "px4vision", "typhoon_h480", "qav250"];
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct RotorSpec {
     pub pos_frd: Vec3,
+    #[serde(default)]
+    pub allocation: Option<[f64; 2]>,
     pub spin_dir: f64, // +1.0 CCW (+Z FRD yaw), -1.0 CW (-Z FRD yaw)
     pub ca_km: f64,    // PX4 Control Allocation KM
 }
@@ -127,6 +124,16 @@ impl Default for PX4Gains {
 pub struct AirframeSpec {
     pub name: String,
     pub px4_airframe_id: String,
+    #[serde(default)]
+    pub input_scaling: Option<f64>,
+    #[serde(default)]
+    pub classic: bool,
+    #[serde(default)]
+    pub provider: String,
+    #[serde(default)]
+    pub firmware_hover: Option<f64>,
+    #[serde(default)]
+    pub provenance: serde_json::Value,
     pub mass: f64,
     pub inertia_diag: Vec3,
     pub motor_constant: f64,
@@ -166,17 +173,23 @@ impl AirframeSpec {
     }
 
     pub fn max_specific_thrust(&self) -> f64 {
-        (self.num_rotors() as f64) * self.motor_constant * self.max_rot_velocity * self.max_rot_velocity / self.mass
+        (self.num_rotors() as f64)
+            * self.motor_constant
+            * self.max_rot_velocity
+            * self.max_rot_velocity
+            / self.mass
     }
 
     pub fn hover_rot_velocity(&self) -> f64 {
-        ((self.mass * GRAVITY) / ((self.num_rotors() as f64) * self.motor_constant)).max(0.0).sqrt()
+        ((self.mass * GRAVITY) / ((self.num_rotors() as f64) * self.motor_constant))
+            .max(0.0)
+            .sqrt()
     }
 
     /// Hover motor command `u_hover` in `[0, 1]` at nominal voltage (input to `Quad6DoF`).
     pub fn hover_motor_cmd(&self) -> f64 {
-        let span = (self.max_rot_velocity - self.idle_rot_velocity).max(1e-6);
-        ((self.hover_rot_velocity() - self.idle_rot_velocity) / span).clamp(0.05, 0.95)
+        let span = self.span();
+        ((self.hover_rot_velocity() - self.idle_rot_velocity) / span).clamp(0., 1.)
     }
 
     /// Backward-compatible alias for `hover_motor_cmd()` (`u_hover` in `[0, 1]`).
@@ -201,8 +214,12 @@ impl AirframeSpec {
     }
 
     pub fn make_thrust_mapper_config(&self) -> ThrustMapperConfig {
-        let nom_v = if self.battery.enabled { self.battery.nominal_voltage } else { 0.0 };
-        ThrustMapperConfig::from_motor_params_full(
+        let nom_v = if self.battery.enabled {
+            self.battery.nominal_voltage
+        } else {
+            0.0
+        };
+        let mut cfg = ThrustMapperConfig::from_motor_params_full(
             self.mass,
             self.rotors.len(),
             self.motor_constant,
@@ -214,280 +231,247 @@ impl AirframeSpec {
             self.gains.mc_yawrate_max_deg,
             nom_v,
             GRAVITY,
-        )
+        );
+        cfg.idle_ratio = self.idle_rot_velocity / self.span();
+        cfg.hover_throttle = self.hover_motor_cmd();
+        cfg.hover_thrust_norm = self.hover_thrust_norm();
+        cfg
+    }
+
+    pub fn span(&self) -> f64 {
+        self.input_scaling
+            .unwrap_or(self.max_rot_velocity - self.idle_rot_velocity)
+            .max(1e-6)
     }
 
     pub fn x500() -> Self {
-        let m_base = 2.0_f64;
-        let m_rotor = 0.016076923076923075_f64;
-        let mass = m_base + 4.0 * m_rotor;
-        let ixx = 0.02166666666666667 + 4.0 * m_rotor * (0.174 * 0.174 + 0.06 * 0.06);
-        let iyy = ixx;
-        let izz = 0.04000000000000001 + 4.0 * m_rotor * (0.174 * 0.174 + 0.174 * 0.174);
-        Self {
-            name: "x500".to_string(),
-            px4_airframe_id: "4001_gz_x500".to_string(),
-            mass,
-            inertia_diag: [ixx, iyy, izz],
-            motor_constant: 8.54858e-6,
-            moment_constant: 0.016,
-            max_rot_velocity: 1000.0,
-            idle_rot_velocity: 150.0,
-            time_constant_up: 0.0125,
-            time_constant_down: 0.025,
-            rotor_drag_coeff: 8.06428e-5,
-            rolling_moment_coeff: 1.0e-6,
-            linear_drag_coeff: [0.05, 0.05, 0.08],
-            quad_drag_coeff: [0.02, 0.02, 0.04],
-            collision_radius: 0.34,
-            landing_gear_height: 0.08,
-            rotors: vec![
-                RotorSpec { pos_frd: [0.174, 0.174, -0.06], spin_dir: 1.0, ca_km: 0.05 },
-                RotorSpec { pos_frd: [-0.174, -0.174, -0.06], spin_dir: 1.0, ca_km: 0.05 },
-                RotorSpec { pos_frd: [0.174, -0.174, -0.06], spin_dir: -1.0, ca_km: -0.05 },
-                RotorSpec { pos_frd: [-0.174, 0.174, -0.06], spin_dir: -1.0, ca_km: -0.05 },
-            ],
-            thr_mdl_fac: DEFAULT_THR_MDL_FAC,
-            gains: PX4Gains::default(),
-            battery: BatteryConfig {
-                enabled: false,
-                cells: 4,
-                full_voltage: 16.8,
-                nominal_voltage: 14.8,
-                empty_voltage: 14.0,
-                capacity_mah: 4300.0,
-                internal_resistance_ohm: 0.025,
-                hover_current_a: 20.0,
-            },
-        }
+        Self::from_name("x500").unwrap()
     }
-
     pub fn iris() -> Self {
-        let m_rotor = 0.005_f64;
-        let mass = 1.5 + 0.015 + 4.0 * m_rotor;
-        let pts = [
-            [0.13, 0.22, -0.023],
-            [-0.13, -0.20, -0.023],
-            [0.13, -0.22, -0.023],
-            [-0.13, 0.20, -0.023],
-        ];
-        let mut ixx = 0.029125;
-        let mut iyy = 0.029125;
-        let mut izz = 0.055225;
-        for p in pts {
-            ixx += m_rotor * (p[1] * p[1] + p[2] * p[2]);
-            iyy += m_rotor * (p[0] * p[0] + p[2] * p[2]);
-            izz += m_rotor * (p[0] * p[0] + p[1] * p[1]);
-        }
-        Self {
-            name: "iris".to_string(),
-            px4_airframe_id: "10015_gazebo-classic_iris".to_string(),
-            mass,
-            inertia_diag: [ixx, iyy, izz],
-            motor_constant: 5.84e-6,
-            moment_constant: 0.06,
-            max_rot_velocity: 1100.0,
-            idle_rot_velocity: 100.0,
-            time_constant_up: 0.0125,
-            time_constant_down: 0.025,
-            rotor_drag_coeff: 1.75e-4,
-            rolling_moment_coeff: 1.0e-6,
-            linear_drag_coeff: [0.04, 0.04, 0.06],
-            quad_drag_coeff: [0.015, 0.015, 0.03],
-            collision_radius: 0.31,
-            landing_gear_height: 0.12,
-            rotors: vec![
-                RotorSpec { pos_frd: pts[0], spin_dir: 1.0, ca_km: 0.05 },
-                RotorSpec { pos_frd: pts[1], spin_dir: 1.0, ca_km: 0.05 },
-                RotorSpec { pos_frd: pts[2], spin_dir: -1.0, ca_km: -0.05 },
-                RotorSpec { pos_frd: pts[3], spin_dir: -1.0, ca_km: -0.05 },
-            ],
-            thr_mdl_fac: DEFAULT_THR_MDL_FAC,
-            gains: PX4Gains::default(),
-            battery: BatteryConfig {
-                enabled: false,
-                cells: 3,
-                full_voltage: 12.6,
-                nominal_voltage: 11.1,
-                empty_voltage: 10.5,
-                capacity_mah: 3500.0,
-                internal_resistance_ohm: 0.020,
-                hover_current_a: 15.0,
-            },
-        }
+        Self::from_name("iris").unwrap()
     }
-
-    /// Holybro PX4Vision Autonomy Dev Kit (`4006_gz_px4vision` + `Tools/simulation/gz/models/px4vision/model.sdf`).
     pub fn px4vision() -> Self {
-        let mut gains = PX4Gains::default();
-        gains.mc_rollrate_d = 0.0015;
-        gains.mc_pitchrate_d = 0.0015;
-        gains.mc_yawrate_p = 0.30;
-        gains.mpc_xy_vel_max = 5.0;
-        gains.mpc_xy_vel_p_acc = 1.58;
-        gains.mpc_z_vel_p_acc = 5.0;
-        gains.mpc_z_vel_i_acc = 3.0;
-
-        Self {
-            name: "px4vision".to_string(),
-            px4_airframe_id: "4006_gz_px4vision".to_string(),
-            mass: 1.520,
-            inertia_diag: [0.029376, 0.030410, 0.056725],
-            motor_constant: 8.54858e-6,
-            moment_constant: 0.06,
-            max_rot_velocity: 1000.0,
-            idle_rot_velocity: 150.0,
-            time_constant_up: 0.0125,
-            time_constant_down: 0.025,
-            rotor_drag_coeff: 8.06428e-4,
-            rolling_moment_coeff: 1.0e-6,
-            linear_drag_coeff: [0.04, 0.04, 0.06],
-            quad_drag_coeff: [0.015, 0.015, 0.03],
-            collision_radius: 0.24,
-            landing_gear_height: 0.11,
-            rotors: vec![
-                RotorSpec { pos_frd: [0.0935, 0.107, -0.03], spin_dir: 1.0, ca_km: 0.05 },
-                RotorSpec { pos_frd: [-0.0935, -0.107, -0.03], spin_dir: 1.0, ca_km: 0.05 },
-                RotorSpec { pos_frd: [0.0935, -0.107, -0.03], spin_dir: -1.0, ca_km: -0.05 },
-                RotorSpec { pos_frd: [-0.0935, 0.107, -0.03], spin_dir: -1.0, ca_km: -0.05 },
-            ],
-            thr_mdl_fac: 0.3,
-            gains,
-            battery: BatteryConfig {
-                enabled: false,
-                cells: 4,
-                full_voltage: 16.8,
-                nominal_voltage: 14.8,
-                empty_voltage: 14.0,
-                capacity_mah: 3300.0,
-                internal_resistance_ohm: 0.022,
-                hover_current_a: 16.0,
-            },
-        }
+        Self::from_name("px4vision").unwrap()
     }
-
-    /// Yuneec Typhoon H480 6-rotor Hexarotor-X (`6011_gazebo-classic_typhoon_h480` + `typhoon_h480.sdf.jinja`).
     pub fn typhoon_h480() -> Self {
-        let mut gains = PX4Gains::default();
-        gains.mc_roll_p = 9.0;
-        gains.mc_pitch_p = 9.0;
-        gains.mc_rollrate_p = 0.08;
-        gains.mc_rollrate_i = 0.04;
-        gains.mc_rollrate_d = 0.001;
-        gains.mc_pitchrate_p = 0.08;
-        gains.mc_pitchrate_i = 0.04;
-        gains.mc_pitchrate_d = 0.001;
-        gains.mpc_xy_vel_p_acc = 3.0;
-        gains.mpc_xy_vel_i_acc = 4.0;
-
-        Self {
-            name: "typhoon_h480".to_string(),
-            px4_airframe_id: "6011_gazebo-classic_typhoon_h480".to_string(),
-            mass: 2.665,
-            inertia_diag: [0.034618, 0.036752, 0.035117],
-            motor_constant: 8.54858e-6,
-            moment_constant: 0.06,
-            max_rot_velocity: 1500.0,
-            idle_rot_velocity: 100.0,
-            time_constant_up: 0.0125,
-            time_constant_down: 0.025,
-            rotor_drag_coeff: 8.06428e-4,
-            rolling_moment_coeff: 1.0e-6,
-            linear_drag_coeff: [0.06, 0.06, 0.09],
-            quad_drag_coeff: [0.025, 0.025, 0.045],
-            collision_radius: 0.38,
-            landing_gear_height: 0.21,
-            rotors: vec![
-                // Exact PX4 6011 hex-X geometry at typhoon_h480.sdf.jinja arm radius R=0.242705m (CoM-centered FRD)
-                RotorSpec { pos_frd: [0.0, 0.242705, -0.082219], spin_dir: -1.0, ca_km: -0.05 },        // M0 Right (CW)
-                RotorSpec { pos_frd: [0.0, -0.242705, -0.082219], spin_dir: 1.0, ca_km: 0.05 },         // M1 Left (CCW)
-                RotorSpec { pos_frd: [0.210189, -0.121353, -0.082219], spin_dir: -1.0, ca_km: -0.05 },  // M2 Front-Left (CW)
-                RotorSpec { pos_frd: [-0.210189, 0.121353, -0.082219], spin_dir: 1.0, ca_km: 0.05 },    // M3 Back-Right (CCW)
-                RotorSpec { pos_frd: [0.210189, 0.121353, -0.082219], spin_dir: 1.0, ca_km: 0.05 },     // M4 Front-Right (CCW)
-                RotorSpec { pos_frd: [-0.210189, -0.121353, -0.082219], spin_dir: -1.0, ca_km: -0.05 }, // M5 Back-Left (CW)
-            ],
-            thr_mdl_fac: DEFAULT_THR_MDL_FAC,
-            gains,
-            battery: BatteryConfig {
-                enabled: false,
-                cells: 4,
-                full_voltage: 16.8,
-                nominal_voltage: 14.8,
-                empty_voltage: 14.0,
-                capacity_mah: 5400.0,
-                internal_resistance_ohm: 0.020,
-                hover_current_a: 24.0,
-            },
-        }
+        Self::from_name("typhoon_h480").unwrap()
     }
-
-    /// Holybro QAV250 250mm Agile FPV Racing Quadrotor (`4052_holybro_qav250`).
     pub fn qav250() -> Self {
-        let mut gains = PX4Gains::default();
-        gains.mc_roll_p = 8.0;
-        gains.mc_pitch_p = 8.0;
-        gains.mc_yaw_p = 4.0;
-        gains.mc_rollrate_max_deg = 1200.0;
-        gains.mc_pitchrate_max_deg = 1200.0;
-        gains.mc_yawrate_max_deg = 600.0;
-        gains.mc_rollrate_p = 0.076;
-        gains.mc_rollrate_i = 0.30;
-        gains.mc_rollrate_d = 0.0012;
-        gains.mc_pitchrate_p = 0.082;
-        gains.mc_pitchrate_i = 0.35;
-        gains.mc_pitchrate_d = 0.0012;
-        gains.mc_yawrate_p = 0.25;
-        gains.mc_yawrate_i = 0.30;
-        gains.dgyro_cutoff_hz = 45.0;
-        gains.mpc_thr_min = 0.05;
-        gains.mpc_z_vel_i_acc = 1.7;
-
-        Self {
-            name: "qav250".to_string(),
-            px4_airframe_id: "4052_holybro_qav250".to_string(),
-            mass: 0.560,
-            inertia_diag: [0.0029, 0.0033, 0.0056],
-            motor_constant: 1.95e-6,
-            moment_constant: 0.014,
-            max_rot_velocity: 2000.0,
-            idle_rot_velocity: 150.0,
-            time_constant_up: 0.009,
-            time_constant_down: 0.018,
-            rotor_drag_coeff: 3.5e-5,
-            rolling_moment_coeff: 1.0e-6,
-            linear_drag_coeff: [0.025, 0.025, 0.04],
-            quad_drag_coeff: [0.010, 0.010, 0.02],
-            collision_radius: 0.19,
-            landing_gear_height: 0.055,
-            rotors: vec![
-                RotorSpec { pos_frd: [0.0884, 0.0884, -0.025], spin_dir: 1.0, ca_km: 0.05 },
-                RotorSpec { pos_frd: [-0.0884, -0.0884, -0.025], spin_dir: 1.0, ca_km: 0.05 },
-                RotorSpec { pos_frd: [0.0884, -0.0884, -0.025], spin_dir: -1.0, ca_km: -0.05 },
-                RotorSpec { pos_frd: [-0.0884, 0.0884, -0.025], spin_dir: -1.0, ca_km: -0.05 },
-            ],
-            thr_mdl_fac: 0.3,
-            gains,
-            battery: BatteryConfig {
-                enabled: false,
-                cells: 4,
-                full_voltage: 16.8,
-                nominal_voltage: 14.8,
-                empty_voltage: 14.0,
-                capacity_mah: 1500.0,
-                internal_resistance_ohm: 0.018,
-                hover_current_a: 11.0,
-            },
-        }
+        Self::from_name("qav250").unwrap()
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "x500" => Some(Self::x500()),
-            "iris" => Some(Self::iris()),
-            "px4vision" => Some(Self::px4vision()),
-            "typhoon_h480" => Some(Self::typhoon_h480()),
-            "qav250" => Some(Self::qav250()),
-            _ => None,
+        let key = name.trim().to_ascii_lowercase();
+        if !valid_key(&key) {
+            return None;
         }
+        if let Some(model) = catalog().get(&key) {
+            let mut spec = model.spec.clone();
+            spec.provenance = model.metadata.clone();
+            return Some(spec);
+        }
+        let path = registry_root().join(&key).join("profile.json");
+        let s: Self = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        (s.name == key && s.validate().is_ok()).then_some(s)
     }
+
+    pub fn names() -> Vec<String> {
+        let mut keys: Vec<_> = Self::list_builtin().iter().map(|s| s.to_string()).collect();
+        for key in catalog().keys() {
+            if !keys.contains(key) {
+                keys.push(key.clone());
+            }
+        }
+        if let Ok(dirs) = std::fs::read_dir(registry_root()) {
+            for item in dirs.flatten() {
+                let name = item.file_name().to_string_lossy().to_string();
+                if !keys.contains(&name)
+                    && Self::from_name(&name).is_some()
+                    && item.path().join("model.xml").is_file()
+                {
+                    keys.push(name);
+                }
+            }
+        }
+        keys
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let n = self.rotors.len();
+        if !valid_key(&self.name)
+            || !matches!(n, 4 | 6 | 8)
+            || self.mass <= 0.
+            || self.inertia_diag.iter().any(|v| *v <= 0.)
+            || self.motor_constant <= 0.
+            || self.moment_constant <= 0.
+            || self.time_constant_up <= 0.
+            || self.time_constant_down <= 0.
+            || !(0.0..=1.0).contains(&self.thr_mdl_fac)
+            || self.idle_rot_velocity < 0.
+            || self.hover_rot_velocity() <= self.idle_rot_velocity
+            || self.hover_rot_velocity()
+                >= self
+                    .max_rot_velocity
+                    .min(self.idle_rot_velocity + self.span())
+            || self.collision_radius <= 0.
+            || self.landing_gear_height <= 0.
+            || self
+                .rotors
+                .iter()
+                .any(|r| r.spin_dir.abs() != 1. || r.ca_km * r.spin_dir <= 0.)
+        {
+            return Err("Invalid ID, rotor layout, inertia or hover envelope".into());
+        }
+        let g = &self.gains;
+        let b = &self.battery;
+        if [
+            g.mpc_xy_vel_max,
+            g.mpc_z_vel_max_up,
+            g.mpc_z_vel_max_dn,
+            g.mpc_xy_vel_p_acc,
+            g.mpc_z_vel_p_acc,
+            g.mc_rollrate_max_deg,
+            g.mc_pitchrate_max_deg,
+            g.mc_yawrate_max_deg,
+            g.mc_pr_int_lim,
+            g.mc_rr_int_lim,
+            g.mc_yr_int_lim,
+            g.dgyro_cutoff_hz,
+        ]
+        .iter()
+        .any(|v| *v <= 0.)
+            || !(0.0..=1.).contains(&g.mc_yaw_weight)
+            || !(0.0..90.).contains(&g.mpc_tiltmax_air_deg)
+            || g.mpc_thr_min < 0.
+            || g.mpc_thr_max > 1.
+            || g.mpc_thr_min >= self.hover_thrust_norm()
+            || g.mpc_thr_max <= self.hover_thrust_norm()
+            || self.rotor_drag_coeff < 0.
+            || self.rolling_moment_coeff < 0.
+            || self
+                .firmware_hover
+                .is_some_and(|v| !(0.01..=1.).contains(&v))
+            || self
+                .linear_drag_coeff
+                .iter()
+                .chain(&self.quad_drag_coeff)
+                .any(|v| *v < 0.)
+            || (b.enabled
+                && (b.cells == 0
+                    || b.capacity_mah <= 0.
+                    || b.internal_resistance_ohm < 0.
+                    || b.empty_voltage <= 0.
+                    || b.empty_voltage >= b.nominal_voltage
+                    || b.nominal_voltage >= b.full_voltage))
+        {
+            return Err("Invalid control limits, drag or battery envelope".into());
+        }
+        let mut basis = Vec::<[f64; 4]>::new();
+        for r in &self.rotors {
+            let [x, y] = r.allocation.unwrap_or([r.pos_frd[0], r.pos_frd[1]]);
+            let mut row = [x, y, r.ca_km, 1.];
+            for v in &basis {
+                let dot = (0..4).map(|i| v[i] * row[i]).sum::<f64>();
+                for i in 0..4 {
+                    row[i] -= dot * v[i];
+                }
+            }
+            let norm = row.iter().map(|v| v * v).sum::<f64>().sqrt();
+            if norm > 1e-8 {
+                basis.push(row.map(|v| v / norm));
+            }
+        }
+        if basis.len() != 4 {
+            return Err("Singular control allocation".into());
+        }
+        Ok(())
+    }
+
+    pub fn register(&self) -> Result<(), String> {
+        self.validate()?;
+        if catalog().contains_key(&self.name) {
+            return Err("Choose a new ID for this profile".into());
+        }
+        let dir = registry_root().join(&self.name);
+        let root = registry_root();
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let temp = root.join(format!(".{}-{}", self.name, std::process::id()));
+        std::fs::create_dir(&temp).map_err(|e| e.to_string())?;
+        let result = (|| -> std::io::Result<()> {
+            std::fs::write(temp.join("profile.json"), serde_json::to_vec_pretty(self)?)?;
+            std::fs::write(temp.join("model.xml"), self.visual())?;
+            std::fs::rename(&temp, dir)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_dir_all(temp);
+        }
+        result.map_err(|e| format!("Profile already exists or cannot be installed: {e}"))
+    }
+
+    fn visual(&self) -> String {
+        let mut xml = format!(
+            r#"<mujoco><worldbody><body name="drone" mocap="true" pos="0 0 1.5">
+<geom name="drone_col_sphere" group="3" type="sphere" size="{}" rgba="1 0 0 0.2"/>
+<geom type="box" size=".065 .045 .03" group="2" contype="0" conaffinity="0" rgba=".16 .2 .25 1"/>
+<camera name="fpv_cam" pos=".09 0 0" xyaxes="0 -1 0 0 0 1" fovy="58"/>
+<camera name="track_cam" pos="-1.6 0 .65" xyaxes="0 -1 0 .35 0 .94"/>"#,
+            self.collision_radius
+        );
+        for r in &self.rotors {
+            let [x, y, z] = r.pos_frd;
+            let pos = format!("{} {} {}", x, -y, -z);
+            let color = if r.spin_dir > 0. {
+                "0 .7 .65 .8"
+            } else {
+                "1 .42 .1 .8"
+            };
+            xml += &format!(
+                r#"<geom type="capsule" fromto="0 0 0 {pos}" size=".012" contype="0" conaffinity="0" group="2"/>
+<geom type="cylinder" pos="{pos}" size="{} .005" rgba="{color}" contype="0" conaffinity="0" group="2"/>"#,
+                0.38 * x.hypot(y)
+            );
+        }
+        xml + "</body></worldbody></mujoco>"
+    }
+}
+
+#[derive(Deserialize)]
+struct CatalogRecord {
+    spec: AirframeSpec,
+    visual: String,
+    metadata: serde_json::Value,
+}
+fn catalog() -> &'static std::collections::BTreeMap<String, CatalogRecord> {
+    static DB: std::sync::OnceLock<std::collections::BTreeMap<String, CatalogRecord>> =
+        std::sync::OnceLock::new();
+    DB.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../assets/airframes.json"))
+            .expect("Invalid catalog")
+    })
+}
+fn valid_key(s: &str) -> bool {
+    s.len() <= 48
+        && s.as_bytes().first().is_some_and(u8::is_ascii_lowercase)
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+pub fn registry_root() -> std::path::PathBuf {
+    if let Some(root) = std::env::var_os("HEAVENJO_REGISTRY") {
+        return root.into();
+    }
+    std::path::PathBuf::from(
+        std::env::var_os("USERPROFILE")
+            .or_else(|| std::env::var_os("HOME"))
+            .unwrap_or_else(|| ".".into()),
+    )
+    .join(".heavenjo/airframes")
+}
+pub fn visual_path(key: &str, assets: &std::path::Path) -> Option<std::path::PathBuf> {
+    if !valid_key(key) {
+        return None;
+    }
+    if let Some(record) = catalog().get(key) {
+        return Some(assets.join(&record.visual));
+    }
+    Some(registry_root().join(key).join("model.xml")).filter(|p| p.is_file())
 }

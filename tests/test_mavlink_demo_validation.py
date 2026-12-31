@@ -112,7 +112,7 @@ class MockVehicle:
                     mt = msg.get_type()
                     if mt == "PARAM_REQUEST_READ" and self.scenario != "missing_param":
                         pv = self.mav.param_value_encode(
-                            b"MPC_THR_HOVER", 0.531068, mavlink2.MAV_PARAM_TYPE_REAL32, 1, 0
+                            b"MPC_THR_HOVER", 0.728744, mavlink2.MAV_PARAM_TYPE_REAL32, 1, 0
                         )
                         self._send(pv)
                     elif mt == "COMMAND_LONG":
@@ -155,7 +155,7 @@ class MockVehicle:
                 last_hb = now
                 bm = FLAG_CUSTOM | (FLAG_ARMED if self.armed else 0)
                 hb = self.mav.heartbeat_encode(
-                    mavlink2.MAV_TYPE_QUADROTOR,
+                    getattr(self,"kind",mavlink2.MAV_TYPE_QUADROTOR),
                     mavlink2.MAV_AUTOPILOT_PX4,
                     bm,
                     _encode_cmode(self.main_mode, self.sub_mode),
@@ -166,7 +166,7 @@ class MockVehicle:
                 # Scenario 8: Spoofed system 99 constantly claims ARMED+OFFBOARD+z=-1.5m while real sys=1 stays disarmed on ground!
                 if self.scenario == "spoofed_other_sys":
                     fake_hb = self.spoof_mav.heartbeat_encode(
-                        mavlink2.MAV_TYPE_QUADROTOR,
+                        getattr(self,"kind",mavlink2.MAV_TYPE_QUADROTOR),
                         mavlink2.MAV_AUTOPILOT_PX4,
                         FLAG_CUSTOM | FLAG_ARMED,
                         _encode_cmode(PX4_MAIN_OFFBOARD, 0),
@@ -301,6 +301,7 @@ def test_demo_uses_explicit_preset_when_parameter_times_out(airframe):
 
     port = _free_udp_port()
     mock = MockVehicle(port, "missing_param")
+    mock.kind = 13 if airframe == "typhoon_h480" else 2
     mock.start()
     try:
         proc = subprocess.run(

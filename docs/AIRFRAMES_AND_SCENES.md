@@ -6,70 +6,62 @@ This document records the primary upstream PX4-Autopilot references, verified ph
 
 ## 1. Five simulated airframes based on PX4 presets
 
-All built-in airframe specifications are defined once in Rust Core (`crates/heavenjo-core/src/airframes.rs`) and shared identically across `heavenjo-core`, `heavenjo-py` (`heavenjo_rs`), `heavenjo-sim`, `heavenjo-studio`, Python (`heavenjo`), Virtual MAVLink, and WSL2 PX4 SITL.
+The [pinned catalog](../assets/px4_catalog.json) contains source paths, firmware defaults, airframe gains to extract, and explicitly supplied approximations. [Resolved records](../assets/airframes.json) contain all five profiles, geometry, mesh references, model source hashes and allocation metadata. Rust embeds these records for offline operation. See the [flight comparison](PX4_PARITY.md) for measured performance.
 
-The upstream reference is [PX4-Autopilot at ff5b948436](https://github.com/PX4/PX4-Autopilot/tree/ff5b9484369b714763db9638517c08df0c242237). The airframe IDs identify the source presets. Mass properties, thrust mapping and control allocation below describe the HeavenJo simulation. Body drag, battery discharge, collision spheres and landing contact are approximations. Each simulation uses one rigid body with diagonal inertia. The rotor yaw coefficient used for allocation is separate from the physical motor moment constant.
+| Key | Startup | Rotors | Mass kg | Idle + span, limit rad/s | k | Motor trim | Thrust trim | Firmware initial hover |
+|---|---|---:|---:|---|---:|---:|---:|---:|
+| x500 | 4001_gz_x500 | 4 | 2.064308 | 150 + 850, 1000 | 0 | .728744 | .728744 | .60 |
+| iris | 10015_gazebo-classic_iris | 4 | 1.550 | 100 + 1000, 1100 | 0 | .706659 | .706659 | .50 |
+| px4vision | 4006_gz_px4vision | 4 | 1.520 | 150 + 950, 1000 | .3 | .537100 | .462513 | .30 |
+| typhoon_h480 | 6011_gazebo-classic_typhoon_h480 | 6 | 2.680 | 100 + 1500, 1500 | 0 | .410548 | .410548 | .50 |
+| qav250 | 4052_holybro_qav250 | 4 | .560 | 150 + 1850, 2000 | .3 | .372480 | .302358 | .25 |
 
-### 1.1 Summary Comparison
+### Sources and limitations
 
-| Key | Official PX4 Airframe ID | Class & Topology | Rotors | Mass (kg) | Inertia Diag `(Ixx, Iyy, Izz)` (kg·m²) | `kf` (N/(rad/s)²) | `w_idle / w_max` (rad/s) | `THR_MDL_FAC` | `u_hover` | `T_hover` (`MPC_THR_HOVER`) | Max Specific Thrust (m/s², TWR) | Battery | `MAV_TYPE` |
-| --- | --- | --- | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |
-| `x500` | `4001_gz_x500` | Holybro X500 v2 500mm Symmetric-X Quad | 4 | 2.064 | `(0.02385, 0.02385, 0.04389)` | `8.54858e-6` | `150 / 1000` | 1.00 | 0.729 | 0.531 | 16.56 (1.69x) | 4S 4300mAh | 2 (Quad) |
-| `iris` | `10015_gazebo-classic_iris` | 3DR Iris Wide Asymmetric-X Quad | 4 | 1.535 | `(0.03002, 0.02947, 0.05645)` | `5.84000e-6` | `100 / 1100` | 1.00 | 0.703 | 0.494 | 18.41 (1.88x) | 3S 3500mAh | 2 (Quad) |
-| `px4vision` | `4006_gz_px4vision` | Holybro PX4Vision 284mm Compact Vision Quad | 4 | 1.520 | `(0.02938, 0.03041, 0.05673)` | `8.54858e-6` | `150 / 1000` | 0.30 | 0.600 | 0.528 | 22.50 (2.29x) | 4S 3300mAh | 2 (Quad) |
-| `typhoon_h480` | `6011_gazebo-classic_typhoon_h480` | Yuneec Typhoon H480 486mm Hexarotor-X | 6 | 2.665 | `(0.03462, 0.03675, 0.03512)` | `8.54858e-6` | `100 / 1500` | 1.00 | 0.438 | 0.192 | 43.30 (4.42x) | 4S 5400mAh | 13 (Hex) |
-| `qav250` | `4052_holybro_qav250` | Holybro QAV250 250mm Agile FPV Racer | 4 | 0.560 | `(0.00290, 0.00330, 0.00560)` | `1.95000e-6` | `150 / 2000` | 0.30 | 0.373 | 0.302 | 55.71 (5.68x) | 4S 1500mAh | 2 (Quad) |
+- [PX4 firmware](https://github.com/PX4/PX4-Autopilot/tree/ff5b9484369b714763db9638517c08df0c242237) at `ff5b9484369b714763db9638517c08df0c242237`. Append each startup filename above to `ROMFS/px4fmu_common/init.d-posix/airframes/`. QAV250 instead comes from `ROMFS/px4fmu_common/init.d/airframes/4052_holybro_qav250`. Defaults are a snapshot of the SITL build's `build/px4_sitl_default/parameters.xml` supplemented by explicit airframe assignments.
+- [Gazebo models](https://github.com/PX4/PX4-gazebo-models/tree/bb0b9cf974acf4f1bcb5f5fcf80b88841562dea9) at `bb0b9cf974acf4f1bcb5f5fcf80b88841562dea9`. Under `Tools/simulation/gz/models/` use `x500/model.sdf` with `x500_base/model.sdf` and `px4vision/model.sdf`. The firmware allocation coordinates can differ from the actual rotor locations. The GZ ESC range can exceed motor saturation.
+- [Classic simulator](https://github.com/PX4/PX4-SITL_gazebo-classic/tree/f835e077d06eaf09a57d5152fcfb85244b53b77a) at `f835e077d06eaf09a57d5152fcfb85244b53b77a`. Under `Tools/simulation/gazebo-classic/sitl_gazebo-classic/` use `src/gazebo_motor_model.cpp`, `models/iris/iris.sdf.jinja`, `models/typhoon_h480/typhoon_h480.sdf.jinja`, both with `models/gps/gps.sdf` and H480 with `models/sonar/model.sdf`. Classic channel offsets, scaling and axial thrust attenuation apply to those two profiles.
+- QAV250 has firmware gains and mixer geometry. A matching upstream simulator plant is unavailable. Its physical parameters are estimates in the catalog. Battery, contact envelope and landing height are project inputs on all five models. Discharge is disabled for the benchmark.
+- SDF link masses and rotated inertias are combined at the mass center by the parallel-axis theorem. The plant uses the diagonal of the resulting FRD tensor. Fixed joints approximate articulated attachments. To preserve equal-thrust trim the horizontal mean rotor offset is removed (0.48 mm for Iris and 5.40 mm for H480). Metadata retains the shift and full tensor. Body drag beyond the supplied rotor drag defaults to zero on imported SDF models. The packaged MJCFs supply appearance and collision geometry. Mesh URIs are inventoried, with procedural visuals for new IDs. The renderer does not reproduce every upstream mesh, joint, sensor, contact or aerodynamic plugin.
 
-*(Note: `T_hover = k * u_hover^2 + (1 - k) * u_hover` with `k = THR_MDL_FAC`, computed analytically by `heavenjo_core::ThrustMapper`.)*
+### Import and persistence
 
-### 1.2 Upstream Sources, Verified Gains & Documented Approximations
+Install matching `heavenjo` and `heavenjo_rs` wheels. The catalog works offline. The default writable directory is `~/.heavenjo/airframes`. Set `HEAVENJO_REGISTRY` to the same absolute path before launching Studio and Python to use another directory. Each new ID is an immutable directory with `profile.json` and `model.xml`. Choose a fresh lowercase ID for revisions. Both processes must see the same assets and registry. Restart a Python process to refresh its model list after external changes.
 
-1. **`x500` (`4001_gz_x500`)**
-   - **Upstream files**: `ROMFS/px4fmu_common/init.d-posix/airframes/4001_gz_x500`, `Tools/simulation/gz/models/x500_base/model.sdf`.
-   - **Geometry (FRD)**: 4 symmetric-X rotors at `(±0.174, ±0.174, -0.060)` m; `km = 0.016`, `rotor_drag = 8.06428e-5`, `tau_up/down = 0.0125 / 0.025 s`, `collision_radius = 0.34 m`, `landing_gear_height = 0.08 m`.
-   - The model uses the SDF arm positions for allocation. Inertia adds the four rotor masses as point loads to the base diagonal. Firmware allocator coordinates and individual link inertia tensors can differ.
-   - **Visual**: Official Holybro X500 v2 STL meshes (`assets/drones/x500/x500.xml`).
+```python
+from pathlib import Path
+import heavenjo as hj
 
-2. **`iris` (`10015_gazebo-classic_iris`)**
-   - **Upstream files**: `ROMFS/px4fmu_common/init.d-posix/airframes/10015_gazebo-classic_iris`, `Tools/simulation/gazebo-classic/sitl_gazebo-classic/models/iris/iris.sdf.jinja`.
-   - **Geometry (FRD)**: Wide asymmetric-X rotors at `(+0.13, ±0.22, -0.023)` and `(-0.13, ±0.20, -0.023)` m; `km = 0.06`, `rotor_drag = 1.75e-4`, `collision_radius = 0.31 m`, `landing_gear_height = 0.12 m`.
-   - The model follows the unequal SDF front and rear arm spans for allocation. Its diagonal inertia includes the point loads of the rotors. The IMU contributes to mass only.
-   - **Visual**: `assets/drones/iris/iris.xml`.
+print(list(hj.catalog()["models"]))
+base = hj.import_airframe("x500")
+# Optional digest-checked reimport from the pinned checkout and submodules
+fresh = hj.import_airframe("x500", upstream=Path("PX4-Autopilot"), save=False)
+assert fresh == base
 
-3. **`px4vision` (`4006_gz_px4vision`)**
-   - **Upstream files**: `ROMFS/px4fmu_common/init.d-posix/airframes/4006_gz_px4vision`, `Tools/simulation/gz/models/px4vision/model.sdf`.
-   - **Verified physical parameters**: `base_link = 1.5 kg` + `4 × 0.005 kg` rotors = `1.520 kg`; parallel-axis composite inertia `(0.029376, 0.030410, 0.056725)` kg·m²; compact FRD rotor positions `(±0.0935, ±0.107, -0.030)` m (284 mm diagonal); `kf = 8.54858e-6`, `km = 0.06`, `tau_up/down = 0.0125 / 0.025 s`, `rotor_drag = 8.06428e-4`, `rolling_moment = 1e-6`.
-   - **Verified PX4 gains (`4006_gz_px4vision`)**: `THR_MDL_FAC = 0.3`, `MC_ROLLRATE_D = MC_PITCHRATE_D = 0.0015`, `MC_YAWRATE_P = 0.30`, `MPC_XY_VEL_MAX = 5.0`, `MPC_XY_VEL_P_ACC = 1.58`, `MPC_Z_VEL_P_ACC = 5.0`, `MPC_Z_VEL_I_ACC = 3.0`, `BAT1_N_CELLS = 4`.
-   - **Approximations**: Upstream `4006_gz_px4vision` sets `SIM_GZ_EC_MIN = 150` and `SIM_GZ_EC_MAX = 1100`, while `px4vision/model.sdf`'s `gz-sim-multicopter-motor-model-system` clamps at `<maxRotVelocity>1000</maxRotVelocity>`; HeavenJo uses `w_idle = 150.0, w_max = 1000.0` matching the SDF actuator saturation limit. Visual geometry (`assets/drones/px4vision/px4vision.xml`) uses lightweight procedural MJCF matching the compact 284 mm chassis and front stereo depth visor.
+# Local models use explicit files, parent first. Substitute measured or
+# independently chosen contact and battery parameters for your own airframe.
+inputs = dict(sdf=["training/model.sdf", "training_base/model.sdf"],
+              config="9999_gz_training",
+              parameters=dict(collision_radius=.34, landing_gear_height=.08,
+                              battery=base["spec"]["battery"]))
+record = hj.import_airframe("training", **inputs, save=False)
+print(record["metadata"])
+hj.register(record)
 
-4. **`typhoon_h480` (`6011_gazebo-classic_typhoon_h480`)**
-   - **Upstream files**: `ROMFS/px4fmu_common/init.d-posix/airframes/6011_gazebo-classic_typhoon_h480`, `Tools/simulation/gazebo-classic/sitl_gazebo-classic/models/typhoon_h480/typhoon_h480.sdf.jinja`.
-   - **Verified physical parameters**: 6-rotor Hexarotor-X (`CA_ROTOR_COUNT = 6`, `MAV_TYPE = 13`) using exact Moore-Penrose pseudo-inverse allocation (`B^+ = B^T (B B^T)^-1`) in `heavenjo_core::PX4ControlAllocator`. Total mass sums all 14 SDF links (`base_link 2.02 + 4×cgo3_gimbal 0.40 + 2×legs 0.20 + imu 0.015 + 6×rotors 0.030 = 2.665 kg`); composite diagonal inertia `(0.034618, 0.036752, 0.035117)` kg·m² is computed via parallel-axis theorem about the system CoM. Motor constants from SDF: `kf = 8.54858e-6`, `km = 0.06`, `w_max = 1500.0`, `tau_up/down = 0.0125 / 0.025 s`, `rotor_drag = 8.06428e-4`, `landing_gear_height = 0.21 m` (matching SDF leg `z = -0.207 m`).
-   - **Verified PX4 gains (`6011_gazebo-classic_typhoon_h480`)**: `MC_ROLL_P = MC_PITCH_P = 9.0`, `MC_ROLLRATE_P = MC_PITCHRATE_P = 0.08`, `MC_ROLLRATE_I = MC_PITCHRATE_I = 0.04`, `MC_ROLLRATE_D = MC_PITCHRATE_D = 0.001`, `MPC_XY_VEL_P_ACC = 3.0`, `MPC_XY_VEL_I_ACC = 4.0`.
-   - **Approximations**: (a) The 3-axis CGO3 gimbal and retractable legs are rigidized into the single 6-DoF rigid body using the sum of link masses and an approximate diagonal inertia from link offsets (no articulated gimbal or landing-gear servo joints). (b) Upstream SDF rotor poses carry a `~1 mm` CAD mesh origin offset relative to `base_link` inertial CoM; HeavenJo centers the 6 rotors symmetrically at exact 60° Hex-X angles on the SDF arm radius `R = 0.242705 m` (`z = -0.082219 m`), matching `6011`'s exact `CA_ROTOR0..5` direction ratios `(0, ±1), (±0.866025, ±0.5)` and eliminating artificial open-loop pitch bias. Visual geometry (`assets/drones/typhoon_h480/typhoon_h480.xml`) uses procedural MJCF with 6 angled booms, T-skids, and underslung CGO3 camera sphere.
+# An independent custom derivative with procedural geometry
+hj.create_airframe("cargo_hex", "typhoon_h480", mass=2.98,
+                   inertia_diag=[.041, .043, .046], collision_radius=.41)
+```
 
-5. **`qav250` (`4052_holybro_qav250`)**
-   - **Upstream files**: `ROMFS/px4fmu_common/init.d/airframes/4052_holybro_qav250` (and upstream PX4 reference `https://docs.px4.io/main/en/frames_multicopter/holybro_qav250_pixhawk4_mini`).
-   - **Verified PX4 gains (`4052_holybro_qav250`)**: `THR_MDL_FAC = 0.3`, `BAT1_N_CELLS = 4`, `MC_ROLL_P = MC_PITCH_P = 8.0`, `MC_YAW_P = 4.0`, `MC_ROLLRATE_MAX = MC_PITCHRATE_MAX = 1200 deg/s`, `MC_YAWRATE_MAX = 600 deg/s`, `MC_ROLLRATE_P = 0.076`, `MC_ROLLRATE_I = 0.30`, `MC_ROLLRATE_D = 0.0012`, `MC_PITCHRATE_P = 0.082`, `MC_PITCHRATE_I = 0.35`, `MC_PITCHRATE_D = 0.0012`, `MC_YAWRATE_P = 0.25`, `MC_YAWRATE_I = 0.30`, `IMU_DGYRO_CUTOFF = 45 Hz`, `MPC_THR_MIN = 0.05`, `MPC_Z_VEL_I_ACC = 1.7`, square-X PX4 rotor numbering.
-   - **Approximations**: `4052_holybro_qav250` is an official PX4 hardware airframe (no upstream Gazebo SDF exists in `PX4-Autopilot`). Physical parameters are modeled from the Holybro QAV250 Pixhawk4-Mini kit geometry: exact 250 mm diagonal wheelbase `(±0.0884, ±0.0884, -0.025)` m, `0.560 kg` AUW with 4S 1500 mAh LiPo, `I = (0.0029, 0.0033, 0.0056)` kg·m², and 2205/5-inch propulsion (`kf = 1.95e-6`, `w_max = 2000 rad/s`, `tau_up/down = 0.009 / 0.018 s`, analytical `T_hover = 0.302` compared with upstream `MPC_THR_HOVER = 0.25`). Visual geometry (`assets/drones/qav250/qav250.xml`) models the slim dual-plate carbon frame, red standoffs/motors, top-mounted 4S pack, front FPV lens, and rear VTX antenna.
+Run `python examples/import_multirotor.py` twice. The first invocation creates and flies the 2.98 kg survey hexacopter. The second reloads the same profile. Both use the existing binary. The script checks a ground start, 1.5 m hover and a 1 m north response using MuJoCo contacts. To enter parameters in Studio, select a template, open **New model**, edit the JSON in SI units and FRD coordinates, and use **Save and load**. Local SDF conversion is a Python operation. Studio reads the resulting profile.
 
-### 1.3 Flight tests and model selection
+Only flat SDF link models, explicit include dependencies, parallel vertical rotors, identical propulsion, contiguous 4/6/8 motor indices and numeric PX4 assignments are supported. Provide missing inputs reported by the importer. Rotor direction is +1 for CCW and -1 for CW. Use matching signed CA_KM and supply the allocation coordinates separately if required. Relative frames, mixed motors, tiltrotors, arbitrary shell or Jinja evaluation, mesh conversion and automatic generation of new PX4 firmware startups are unavailable. A local startup requires the corresponding script already installed in the SITL build. A custom derivative supports SoftPX4, MuJoCo and virtual MAVLink only.
 
-WSL2 runs the PX4 SITL executable with `PX4_SIM_MODEL=none_iris` and a TCP lockstep connection on port `4560 + instance_id`. HeavenJo supplies dynamics and overrides rotor geometry, output assignments, vehicle type, thrust mapping, battery cell count and selected controller gains. This exercises the firmware with the HeavenJo plant. Loading an upstream Gazebo world or validating physical USB hardware is outside this test.
+Run `python scripts/compare_px4.py after --models cargo_hex` to record its response. Run `python scripts/compare_px4.py live --models training` only for an available matching startup. Keep `HEAVENJO_PX4_SOURCE` pointed at the pinned checkout for all five reimport tests. The checked-in test suite compares the catalog responses against both recorded firmware runs.
 
-The H480 uses six independent motor outputs including PWM channels 5 and 6. The allocator forms a four-row effectiveness matrix from the FRD arms and yaw coefficients, applies its pseudoinverse and normalizes the resulting columns. Limits and saturation can change the realized wrench. In the Python HIL bridge, `PX4HILConfig.num_rotors` defaults to four before the first exchange. A successful launch uses the chosen specification. Each exchange follows the length of `state.motor_omega`, including serial and disconnected TCP calls.
+### Offboard demo
 
-The standalone demo uses a valid explicit `--hover-thrust` override first. Otherwise it attempts to read `MPC_THR_HOVER` for 1.5 seconds. If the parameter is unavailable, Studio supplies the active model via `--airframe`. For a manual simulation launch, pass the matching name. Without a recognized preset or valid thrust the demo stops before arming. The fallback values are rounded from the simulator thrust mapper and are specific to these presets.
-
-| Preset | Normalized fallback |
-| --- | ---: |
-| x500 | 0.531068 |
-| iris | 0.493852 |
-| px4vision | 0.528306 |
-| typhoon_h480 | 0.192230 |
-| qav250 | 0.302358 |
-
-The 1.5 m demo assumes a local NED origin at launch height. Every fresh accepted position must have finite altitude at or below 2.5 m. Climb requires at least five samples at or above 1.25 m spanning at least 0.8 s of continuous measurement time. HOLD confirmation requires a new armed AUTO/LOITER heartbeat and a fresh in-range position after the request. Exceeding the ceiling fails the run and requests HOLD if armed. The aircraft can keep climbing during braking. This check provides no physical altitude guarantee.
+The demo cross-checks explicitly supplied normalized thrust with the model equilibrium before requesting arm. A different firmware hover estimate requires the corresponding startup ID. During rate control it monitors actual altitude and vertical velocity. On an excursion, when still armed in Offboard with fresh telemetry, the demo replaces the stale rates request, streams a fixed recovery position, checks stability and requests HOLD. A failed mission exits nonzero even after recovery. The 2.5 m demo limit is a detection threshold and cannot guarantee a physical ceiling.
 
 ### 1.4 Visual Airframe Lineup
 Preview render comparing all 5 airframes at identical camera scale (`0.95 m` tracking distance):

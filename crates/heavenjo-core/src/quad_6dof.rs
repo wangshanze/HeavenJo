@@ -219,10 +219,10 @@ impl Quad6DoF {
         let n_rot = self.spec.num_rotors();
         let v_s = self.voltage_scale();
         let wmin = self.spec.idle_rot_velocity;
-        let span = self.spec.max_rot_velocity - wmin;
+        let span = self.spec.span();
         for i in 0..n_rot {
             let cmd = motor_cmd.get(i).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-            out[i] = (wmin + cmd * span) * v_s;
+            out[i] = (wmin + cmd * span).min(self.spec.max_rot_velocity) * v_s;
         }
         out
     }
@@ -274,10 +274,14 @@ impl Quad6DoF {
             let [rx, ry, rz] = self.spec.rotors[i].pos_frd;
             let sp = self.spec.rotors[i].spin_dir;
 
+            // Gazebo Classic gazebo_motor_model.cpp attenuates axial thrust only.
+            let axial = vb[2] + omega[0] * ry - omega[1] * rx;
+            let base_thrust = ti;
+            let ti = if self.spec.classic { ti * (1.0 - axial.abs()/25.0).max(0.0) } else { ti };
             fz -= ti;
             tx -= ry * ti;
             ty += rx * ti;
-            tz += sp * km * ti;
+            tz += sp * km * base_thrust;
 
             if kd > 0.0 || kr > 0.0 {
                 let vrx = vb[0] + (omega[1] * rz - omega[2] * ry);
@@ -293,7 +297,7 @@ impl Quad6DoF {
                     tz += rx * dfy - ry * dfx;
                 }
                 if kr > 0.0 {
-                    let cr = -sp * w_abs * kr;
+                    let cr = -(if self.spec.classic { sp } else { 1.0 }) * w_abs * kr;
                     tx += cr * vrx;
                     ty += cr * vry;
                 }

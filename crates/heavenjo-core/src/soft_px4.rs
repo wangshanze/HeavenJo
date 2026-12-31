@@ -1,4 +1,4 @@
-//! 1:1 PX4-style cascaded multicopter controller & pseudo-inverse control allocator in pure Rust.
+//! PX4-style cascaded multicopter controller & pseudo-inverse control allocator in pure Rust.
 
 use std::f64::consts::PI;
 
@@ -33,7 +33,8 @@ impl PX4ControlAllocator {
         let n = spec.num_rotors();
         let mut b = [[0.0_f64; MAX_ROTORS]; 4];
         for i in 0..n {
-            let [px, py, _] = spec.rotors[i].pos_frd;
+            let r = &spec.rotors[i];
+            let [px, py] = r.allocation.unwrap_or([r.pos_frd[0], r.pos_frd[1]]);
             b[0][i] = -py;
             b[1][i] = px;
             b[2][i] = spec.rotors[i].ca_km;
@@ -64,16 +65,17 @@ impl PX4ControlAllocator {
             }
         }
 
-        // PX4 normalizeControlAllocationMatrix:
-        // roll, pitch, yaw columns -> max|delta| = 0.5; thrust column -> mean = 1.0
-        for col in 0..3 {
-            let max_abs = (0..n).map(|r| mix[r][col].abs()).fold(0.0_f64, f64::max);
-            if max_abs > 1e-9 {
-                let s = 0.5 / max_abs;
-                for r in 0..n {
-                    mix[r][col] *= s;
-                }
-            }
+        // PX4 ControlAllocationPseudoInverse scales both tilt axes together.
+        let tilt_scale = |j: usize| {
+            let count = mix[..n].iter().filter(|r| r[j].abs() > 1e-3).count().max(1);
+            (2.0 * mix[..n].iter().map(|r| r[j] * r[j]).sum::<f64>() / count as f64).sqrt()
+        };
+        let tilt = tilt_scale(0).max(tilt_scale(1)).max(1e-9);
+        let yaw = mix[..n].iter().map(|r| r[2]).fold(1e-9, f64::max);
+        for r in &mut mix[..n] {
+            r[0] /= tilt;
+            r[1] /= tilt;
+            r[2] /= yaw;
         }
         let mean_t = (0..n).map(|r| mix[r][3]).sum::<f64>() / (n.max(1) as f64);
         if mean_t.abs() > 1e-9 {
@@ -91,12 +93,17 @@ impl PX4ControlAllocator {
         let mut u_base = [0.0_f64; MAX_ROTORS];
         let mut t_yaw = [0.0_f64; MAX_ROTORS];
         for i in 0..n {
-            u_base[i] = self.mix[i][3] * thr + self.mix[i][0] * torque_norm[0] + self.mix[i][1] * torque_norm[1];
+            u_base[i] = self.mix[i][3] * thr
+                + self.mix[i][0] * torque_norm[0]
+                + self.mix[i][1] * torque_norm[1];
             t_yaw[i] = self.mix[i][2] * torque_norm[2];
         }
 
         // Priority desaturation preserving roll/pitch authority across active rotors 0..n
-        let u_max = u_base[..n].iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let u_max = u_base[..n]
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max);
         let u_min = u_base[..n].iter().copied().fold(f64::INFINITY, f64::min);
         if u_max > 1.0 {
             for v in &mut u_base[..n] {
@@ -184,6 +191,13 @@ pub struct SoftPX4Controller {
     rate_prev: Option<Vec3>,
     rate_d_filt: Vec3,
     yaw_sp: f64,
+    reference: Option<Quat>,
+    correction: Vec3,
+    yaw_torque: f64,
+    takeoff_elapsed: Option<f64>,
+    firmware_hover: f64,
+    airborne_s: f64,
+    landed: bool,
 }
 
 impl SoftPX4Controller {
@@ -200,10 +214,18 @@ impl SoftPX4Controller {
             rate_prev: None,
             rate_d_filt: [0.0; 3],
             yaw_sp: 0.0,
+            reference: None,
+            correction: [0.; 3],
+            yaw_torque: 0.,
+            takeoff_elapsed: None,
+            firmware_hover: spec.firmware_hover.unwrap_or(spec.hover_thrust_norm()),
+            landed: false,
+            airborne_s: 0.,
         }
     }
 
     pub fn reset(&mut self, yaw_init: f64) {
+        self.airborne_s = 0.;
         self.vel_int = [0.0; 3];
         self.vel_prev = None;
         self.vel_d_filt = [0.0; 3];
@@ -211,6 +233,11 @@ impl SoftPX4Controller {
         self.rate_prev = None;
         self.rate_d_filt = [0.0; 3];
         self.yaw_sp = yaw_init;
+        self.reference = None;
+        self.correction = [0.; 3];
+        self.yaw_torque = 0.;
+        self.takeoff_elapsed = None;
+        self.landed = false;
     }
 
     pub fn position_control(&self, pos_ned: Vec3, pos_sp: Vec3) -> Vec3 {
@@ -223,17 +250,29 @@ impl SoftPX4Controller {
             vx *= s;
             vy *= s;
         }
-        let vz = (g.mpc_z_p * (pos_sp[2] - pos_ned[2])).clamp(-g.mpc_z_vel_max_up, g.mpc_z_vel_max_dn);
+        let vz =
+            (g.mpc_z_p * (pos_sp[2] - pos_ned[2])).clamp(-g.mpc_z_vel_max_up, g.mpc_z_vel_max_dn);
         [vx, vy, vz]
     }
 
-    pub fn velocity_control(&mut self, vel_ned: Vec3, vel_sp: Vec3, yaw_sp: f64, dt: f64, voltage: f64) -> (Quat, f64) {
+    pub fn velocity_control(
+        &mut self,
+        vel_ned: Vec3,
+        vel_sp: Vec3,
+        yaw_sp: f64,
+        dt: f64,
+        voltage: f64,
+    ) -> (Quat, f64) {
         let g = &self.gains;
-        let err = [vel_sp[0] - vel_ned[0], vel_sp[1] - vel_ned[1], vel_sp[2] - vel_ned[2]];
+        let err = [
+            vel_sp[0] - vel_ned[0],
+            vel_sp[1] - vel_ned[1],
+            vel_sp[2] - vel_ned[2],
+        ];
 
         let vel_dot = if let Some(vp) = self.vel_prev {
             if dt > 1e-6 {
-                let alpha = dt / (dt + 1.0 / (2.0 * PI * 15.0));
+                let alpha = dt / (dt + 1.0 / (2.0 * PI * 5.0));
                 for i in 0..3 {
                     let raw_d = (vel_ned[i] - vp[i]) / dt;
                     self.vel_d_filt[i] += alpha * (raw_d - self.vel_d_filt[i]);
@@ -256,44 +295,87 @@ impl SoftPX4Controller {
             kp[1] * err[1] + self.vel_int[1] - kd[1] * vel_dot[1],
             kp[2] * err[2] + self.vel_int[2] - kd[2] * vel_dot[2],
         ];
-        let mut f_sp = [acc_sp[0], acc_sp[1], acc_sp[2] - GRAVITY];
-
-        let c_min_z = self
+        // PX4 PositionControl.cpp (MPC_ACC_DECOUPLE=1). Keep the firmware
+        // hover setting during ramp-up, then transfer to measured plant trim
+        // without a jump in thrust, like updateHoverThrust.
+        let nominal = self
             .thrust_mapper
-            .px4_thrust_to_specific_thrust(g.mpc_thr_min, voltage)
-            .max(0.5);
-        let c_max = self.max_specific_thrust * 0.98;
-        let f_z = f_sp[2].clamp(-c_max, -c_min_z);
-        let sat_z = (f_sp[2] - f_z).abs() > 1e-9;
-
-        let tilt_max = g.mpc_tiltmax_air_deg.to_radians();
-        let f_xy_max = (f_z.abs() * tilt_max.tan()).min((c_max * c_max - f_z * f_z).max(0.0).sqrt());
-        let f_xy = f_sp[0].hypot(f_sp[1]);
-        let sat_xy = f_xy > f_xy_max && f_xy > 1e-6;
-        if sat_xy {
-            let s = f_xy_max / f_xy;
-            f_sp[0] *= s;
-            f_sp[1] *= s;
+            .specific_thrust_to_px4_thrust(GRAVITY, voltage);
+        let elapsed = self.takeoff_elapsed.unwrap_or(100.);
+        let ramp = elapsed < 4.;
+        let hover = if ramp { self.firmware_hover } else { nominal };
+        let min = if ramp { 0.001 } else { g.mpc_thr_min };
+        let tilt = (12_f64.to_radians() + 0.2 * (elapsed - 4.).max(0.))
+            .min(g.mpc_tiltmax_air_deg.to_radians());
+        let xy = acc_sp[0].hypot(acc_sp[1]);
+        let ratio = (xy / GRAVITY).min(tilt.tan());
+        let requested = hover * (1. - acc_sp[2] / GRAVITY);
+        let vertical = requested.max(min / (1. + ratio * ratio).sqrt());
+        let horizontal = vertical * ratio;
+        let max_z = (g.mpc_thr_max.powi(2) - horizontal.min(0.3).powi(2))
+            .max(0.)
+            .sqrt();
+        let z = vertical.min(max_z);
+        let h = horizontal.min((g.mpc_thr_max.powi(2) - z * z).max(0.).sqrt());
+        let scale = h / xy.max(1e-9);
+        let thrust = z.hypot(h).max(1e-9);
+        let body_z = [
+            -acc_sp[0] * scale / thrust,
+            -acc_sp[1] * scale / thrust,
+            z / thrust,
+        ];
+        for i in 0..2 {
+            // Debounce contact during liftoff. A single unloaded spring
+            // sample cannot establish free flight for the XY integral.
+            if self.landed || (ramp && self.airborne_s < 0.2) {
+                self.vel_int[i] = 0.;
+                continue;
+            }
+            let deficit = acc_sp[i] * (1. - scale * GRAVITY / hover).max(0.);
+            self.vel_int[i] += ki[i] * (err[i] - 2. * deficit / kp[i].max(1e-4)) * dt;
         }
-        f_sp[2] = f_z;
-
-        if !sat_xy {
-            self.vel_int[0] = (self.vel_int[0] + ki[0] * err[0] * dt).clamp(-4.0, 4.0);
-            self.vel_int[1] = (self.vel_int[1] + ki[1] * err[1] * dt).clamp(-4.0, 4.0);
+        if !((vertical <= min && err[2] >= 0.) || (vertical >= g.mpc_thr_max && err[2] <= 0.)) {
+            self.vel_int[2] = (self.vel_int[2] + ki[2] * err[2] * dt).clamp(-GRAVITY, GRAVITY);
         }
-        if !sat_z {
-            self.vel_int[2] = (self.vel_int[2] + ki[2] * err[2] * dt).clamp(-4.0, 4.0);
+        if ramp && elapsed + dt >= 4. {
+            self.vel_int[2] += (acc_sp[2] - GRAVITY) * (hover / nominal - 1.);
         }
+        (bodyz_to_attitude(body_z, yaw_sp), thrust)
+    }
 
-        let c_des = v3_norm(f_sp);
-        let inv_c = 1.0 / c_des.max(1e-6);
-        let body_z = [-f_sp[0] * inv_c, -f_sp[1] * inv_c, -f_sp[2] * inv_c];
-        let q_sp = bodyz_to_attitude(body_z, yaw_sp);
-        let thr_norm = self
-            .thrust_mapper
-            .specific_thrust_to_px4_thrust(c_des, voltage)
-            .clamp(g.mpc_thr_min, g.mpc_thr_max);
-        (q_sp, thr_norm)
+    // Critically damped quaternion reference, PX4 MC_REF_W_N=50, MC_REF_FF=0.
+    fn reference_rates(&mut self, q: Quat, target: Quat, yaw: f64, dt: f64) -> Vec3 {
+        let r = self.reference.unwrap_or(target);
+        let err = quat_multiply(quat_conjugate(r), target);
+        let axis = mat3_t_mul_v3(&quat_to_rotmat(r), [0., 0., 1.]);
+        let w = 50.;
+        let decay = (-w * dt).exp();
+        let mut phi = [0.; 3];
+        for i in 0..3 {
+            let e = 2. * err[0].signum() * err[i + 1];
+            phi[i] = (1. - (1. + w * dt) * decay) * e
+                + dt * decay * self.correction[i]
+                + axis[i] * yaw * dt;
+            self.correction[i] = decay * (w * w * dt * e + (1. - w * dt) * self.correction[i]);
+        }
+        if yaw.abs() > 1e-7 {
+            let projection = v3_dot(self.correction, axis);
+            for i in 0..3 {
+                self.correction[i] -= projection * axis[i];
+            }
+        }
+        let half = v3_norm(phi) * 0.5;
+        let scale = if half > 1e-10 {
+            half.sin() / (2. * half)
+        } else {
+            0.5
+        };
+        let next = normalize_quat(quat_multiply(
+            r,
+            [half.cos(), scale * phi[0], scale * phi[1], scale * phi[2]],
+        ));
+        self.reference = Some(next);
+        self.attitude_control(q, next, yaw)
     }
 
     pub fn attitude_control(&self, quat: Quat, quat_sp: Quat, yaw_rate_ff: f64) -> Vec3 {
@@ -330,7 +412,7 @@ impl SoftPX4Controller {
         let mut rate_sp = [
             2.0 * g.mc_roll_p * qe[1],
             2.0 * g.mc_pitch_p * qe[2],
-            2.0 * g.mc_yaw_p * qe[3],
+            2.0 * g.mc_yaw_p * qe[3] / if yw > 1e-4 { yw } else { 1. },
         ];
         if yaw_rate_ff.abs() > 1e-9 {
             let ff_b = mat3_t_mul_v3(&r, [0.0, 0.0, yaw_rate_ff]);
@@ -352,7 +434,11 @@ impl SoftPX4Controller {
 
     pub fn rate_control(&mut self, omega_frd: Vec3, rate_sp: Vec3, dt: f64) -> Vec3 {
         let g = &self.gains;
-        let err = [rate_sp[0] - omega_frd[0], rate_sp[1] - omega_frd[1], rate_sp[2] - omega_frd[2]];
+        let err = [
+            rate_sp[0] - omega_frd[0],
+            rate_sp[1] - omega_frd[1],
+            rate_sp[2] - omega_frd[2],
+        ];
 
         let rate_dot = if let Some(rp) = self.rate_prev {
             if dt > 1e-6 {
@@ -379,18 +465,27 @@ impl SoftPX4Controller {
         let mut torque = [0.0; 3];
         for i in 0..3 {
             let t = kp[i] * err[i] + self.rate_int[i] - kd[i] * rate_dot[i];
-            if !((t >= 1.0 && err[i] > 0.0) || (t <= -1.0 && err[i] < 0.0)) {
-                self.rate_int[i] = (self.rate_int[i] + ki[i] * err[i] * dt).clamp(-ilim[i], ilim[i]);
+            if !self.landed && !((t >= 1.0 && err[i] > 0.0) || (t <= -1.0 && err[i] < 0.0)) {
+                self.rate_int[i] = (self.rate_int[i]
+                    + (1. - (err[i] / 400_f64.to_radians()).powi(2)).max(0.) * ki[i] * err[i] * dt)
+                    .clamp(-ilim[i], ilim[i]);
             }
             torque[i] = t.clamp(-1.0, 1.0);
         }
+        let alpha = dt / (dt + 1. / (2. * PI * 2.));
+        self.yaw_torque += alpha * (torque[2] - self.yaw_torque);
+        torque[2] = self.yaw_torque;
         torque
     }
 
     /// Allocate normalized torque + normalized collective thrust `T_norm` in `[0, 1]`
     /// and apply PX4's `FunctionMotors` (`THR_MDL_FAC`) thrust-to-motor inverse ONCE per rotor.
     #[inline]
-    pub fn allocate_to_motor_commands(&self, torque_norm: Vec3, thrust_norm: f64) -> [f64; MAX_ROTORS] {
+    pub fn allocate_to_motor_commands(
+        &self,
+        torque_norm: Vec3,
+        thrust_norm: f64,
+    ) -> [f64; MAX_ROTORS] {
         let rotor_thrusts = self.allocator.allocate(torque_norm, thrust_norm);
         let mut out = [0.0; MAX_ROTORS];
         for i in 0..self.allocator.num_rotors {
@@ -399,7 +494,19 @@ impl SoftPX4Controller {
         out
     }
 
-    pub fn compute_motor_commands(&mut self, state: &QuadState, action: &[f64], mode: ControlMode, dt: f64) -> [f64; MAX_ROTORS] {
+    pub fn compute_motor_commands(
+        &mut self,
+        state: &QuadState,
+        action: &[f64],
+        mode: ControlMode,
+        dt: f64,
+    ) -> [f64; MAX_ROTORS] {
+        self.landed = state.on_ground;
+        self.airborne_s = if self.landed {
+            0.
+        } else {
+            self.airborne_s + dt
+        };
         let a0 = action.first().copied().unwrap_or(0.0);
         let a1 = action.get(1).copied().unwrap_or(0.0);
         let a2 = action.get(2).copied().unwrap_or(0.0);
@@ -415,9 +522,29 @@ impl SoftPX4Controller {
             }
             ControlMode::Position => {
                 self.yaw_sp = a3;
-                let v_sp = self.position_control(state.pos_ned, [a0, a1, a2]);
-                let (q_sp, thr_norm) = self.velocity_control(state.vel_ned, v_sp, self.yaw_sp, dt, state.battery_voltage);
-                let r_sp = self.attitude_control(state.quat_frd_to_ned, q_sp, 0.0);
+                let mut v_sp = self.position_control(state.pos_ned, [a0, a1, a2]);
+                if self.takeoff_elapsed.is_none() && state.on_ground && a2 < state.pos_ned[2] {
+                    self.takeoff_elapsed = Some(0.);
+                }
+                if let Some(t) = self.takeoff_elapsed {
+                    self.takeoff_elapsed = Some(t + dt);
+                    if t < 1. {
+                        return [0.; MAX_ROTORS];
+                    }
+                    if t < 4. {
+                        let initial = -GRAVITY / self.gains.mpc_z_vel_p_acc.max(0.01);
+                        let up = initial + (self.gains.mpc_z_vel_max_up - initial) * (t - 1.) / 3.;
+                        v_sp[2] = v_sp[2].max(-up).min(self.gains.mpc_z_vel_max_dn);
+                    }
+                }
+                let (q_sp, thr_norm) = self.velocity_control(
+                    state.vel_ned,
+                    v_sp,
+                    self.yaw_sp,
+                    dt,
+                    state.battery_voltage,
+                );
+                let r_sp = self.reference_rates(state.quat_frd_to_ned, q_sp, 0.0, dt);
                 let tq = self.rate_control(state.omega_frd, r_sp, dt);
                 self.allocate_to_motor_commands(tq, thr_norm)
             }
@@ -431,7 +558,7 @@ impl SoftPX4Controller {
                     dt,
                     state.battery_voltage,
                 );
-                let r_sp = self.attitude_control(state.quat_frd_to_ned, q_sp, yaw_rate);
+                let r_sp = self.reference_rates(state.quat_frd_to_ned, q_sp, yaw_rate, dt);
                 let tq = self.rate_control(state.omega_frd, r_sp, dt);
                 self.allocate_to_motor_commands(tq, thr_norm)
             }
@@ -446,7 +573,7 @@ impl SoftPX4Controller {
                 } else {
                     euler_to_quat(a1, a2, a3)
                 };
-                let r_sp = self.attitude_control(state.quat_frd_to_ned, q_sp, 0.0);
+                let r_sp = self.reference_rates(state.quat_frd_to_ned, q_sp, 0.0, dt);
                 let tq = self.rate_control(state.omega_frd, r_sp, dt);
                 self.allocate_to_motor_commands(tq, thr_norm)
             }

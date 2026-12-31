@@ -29,12 +29,11 @@ BUILTIN_SCENES: Dict[str, Path] = {
     "industrial_park": ASSETS_ROOT / "scenes" / "industrial_park.xml",
 }
 
+from heavenjo._rust_core import rust_core
+
 BUILTIN_DRONE_XMLS: Dict[str, Path] = {
-    "x500": ASSETS_ROOT / "drones" / "x500" / "x500.xml",
-    "iris": ASSETS_ROOT / "drones" / "iris" / "iris.xml",
-    "px4vision": ASSETS_ROOT / "drones" / "px4vision" / "px4vision.xml",
-    "typhoon_h480": ASSETS_ROOT / "drones" / "typhoon_h480" / "typhoon_h480.xml",
-    "qav250": ASSETS_ROOT / "drones" / "qav250" / "qav250.xml",
+    key: ASSETS_ROOT / rust_core.airframe_xml_path(key)
+    for key in rust_core.list_builtin_airframes()
 }
 
 
